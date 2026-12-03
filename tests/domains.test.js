@@ -71,3 +71,13 @@ test('локальные адреса — как в PAC', () => {
     assert.equal(isLocalHost(h), false, h);
   }
 });
+
+// Аудит № 26: «www.» не срезается, если после него остаётся одна метка. Иначе «www.com»
+// превращалось в правило на всю зону «com».
+test('www. перед зоной остаётся: www.com, www.ru, www.рф', () => {
+  assert.deepEqual(normalizeDomain('www.com'), { domain: 'www.com' });
+  assert.deepEqual(normalizeDomain('https://www.ru/'), { domain: 'www.ru' });
+  assert.deepEqual(normalizeDomain('www.рф'), { domain: 'www.xn--p1ai' });
+  assert.deepEqual(normalizeDomain('www.example.com'), { domain: 'example.com' });
+  assert.deepEqual(normalizeDomain('www.www.com'), { domain: 'www.com' });
+});

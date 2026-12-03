@@ -21,11 +21,12 @@ let ruLoading = null; // файл самого расширения — чита
 const loadRu = () => (ruLoading ??= fetch(chrome.runtime.getURL('lib/domain-sets.json')).then((r) => r.json()).then((j) => siteData(j).ruDirect, () => []));
 
 export async function loadData() {
-  const [local, session, ru] = await Promise.all([chrome.storage.local.get(null), chrome.storage.session.get(['status', 'siteNew']), loadRu()]);
+  const [local, session, ru] = await Promise.all([chrome.storage.local.get(null), chrome.storage.session.get(['status', 'siteNew', 'update']), loadRu()]);
   S.ruDomains = ru;
   S.view = normalize(local);
   S.status = session.status || null;
   S.siteNew = session.siteNew || {};
+  S.update = session.update || ''; // версия 1.3.1: версия из магазина, которая ждёт перезапуска
   // Язык сменили (в «Настройках» или восстановлением из копии): надписи разметки уже заменены;
   // открытые экраны и сообщение внизу собраны на прежнем языке — закрыть, вкладку перерисовать.
   if (usePageLanguage(S.view.settings.language)) {

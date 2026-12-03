@@ -6,7 +6,8 @@
 // «Мой IP сейчас», журналы (компаньон отдаёт их уже без секретов) и отчёт для отладки — тоже
 // без секретов.
 
-import { coreText, fmtDate, maskUrl, pingError, send, serverMeta } from '../lib/format.js';
+import { coreText, fmtDate, pingError, send } from '../lib/format.js';
+import { scrubReport, serverKind } from '../lib/report.js';
 import { normalize } from '../lib/storage.js';
 import { has, language, t } from '../lib/i18n.js';
 import { hostText } from '../lib/hostmsg.js';
@@ -27,7 +28,8 @@ const word = (key, fallback) => (has(key) ? t(key) : fallback);
 const coreError = (e) => (e ? hostText(e, e.message) : '');
 const fact = (name, value) => [el('dt', { textContent: name }), el('dd', { textContent: value })];
 
-// report — отчёт для отладки. Ссылок серверов, uuid, паролей и адресов подписок в нём нет.
+// report — отчёт для отладки. Адреса серверов и подписок, домены сайтов и имя пользователя
+// Windows в нём скрыты (lib/report.js, как в новом окне): подпись под кнопкой у окон общая.
 async function report(last) {
   const st = normalize(await chrome.storage.local.get(null));
   const { hello, core, status, logs, events } = last;
@@ -43,10 +45,10 @@ async function report(last) {
     t('report.settings', { v: JSON.stringify(st.settings) }),
     t('report.vpn', { enabled: st.enabled, server: st.currentServerId }),
     t('report.servers', { n: st.servers.length }),
-    ...st.servers.map((s) => `  ${[s.id, s.name, serverMeta(s), t('report.localPort', { port: s.localPort }), s.subscriptionId && t('report.sub', { id: s.subscriptionId }),
+    ...st.servers.map((s) => `  ${[s.id, s.name, serverKind(s), t('report.localPort', { port: s.localPort }), s.subscriptionId && t('report.sub', { id: s.subscriptionId }),
       s.lastPingMs ? t('fmt.ms', { ms: s.lastPingMs }) : pingError(s)].filter(Boolean).join(' · ')}`),
     t('report.subs', { n: st.subscriptions.length }),
-    ...st.subscriptions.map((x) => `  ${[x.id, x.name, maskUrl(x.url), x.updatedAt ? fmtDate(x.updatedAt) : t('report.sub.never'), x.device && t('report.sub.device'),
+    ...st.subscriptions.map((x) => `  ${[x.id, x.name, x.updatedAt ? fmtDate(x.updatedAt) : t('report.sub.never'), x.device && t('report.sub.device'),
       x.lastError && t('report.error', { error: hostText(x.lastErrorMsg, x.lastError) })].filter(Boolean).join(' · ')}`),
     t('report.rules', {
       all: st.rules.length, direct: st.rules.filter((r) => r.action === 'direct').length,
@@ -62,7 +64,7 @@ async function report(last) {
     `${t('diag.log.xray')}:`,
     logs.xray || '',
   ];
-  return lines.join('\n').replace(/\b(vless|vmess|trojan|ss|hysteria2|hy2|tuic):\/\/\S+/gi, '$1://***'); // на всякий случай
+  return scrubReport(lines.join('\n'));
 }
 
 export function openDiag() {

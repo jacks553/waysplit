@@ -153,7 +153,9 @@ test('нет сервера: состояние «нет сервера», яд�
   const { c, store, events } = setup({ local: { enabled: true } });
   await c.init();
   assert.equal(store.session.status.state, 'no_server');
-  assert.deepEqual(events, ['clear']);
+  // VPN включён и «не открывать сайт» (по умолчанию): PAC не снимается, а блокирует (аудит № 2,
+  // tests/traffic.test.js).
+  assert.deepEqual(events, ['pac']);
 });
 
 test('автоподключение: «выключено» — в новой сессии VPN выключается; «как было» — остаётся', async () => {

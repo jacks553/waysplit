@@ -58,3 +58,46 @@ test('итог добавления подписки говорит о прив�
   const text = addSummary({ added: 0, skipped: [], subscriptions: [{ name: 'П', added: 2, kept: 0, skipped: [], device: true }] });
   assert.match(text, /привязана к этому компьютеру как устройство/);
 });
+
+// Аудит № 21: название подписки от провайдера (profile-title) чистится, как имена из резервной
+// копии: без управляющих символов и знаков направления текста, переводы строки — пробелом, до 100
+// знаков. Перевод строки в имени подделал бы строку журнала, знаки направления разворачивают текст.
+test('№ 21: название подписки от провайдера — без управляющих символов и знаков направления, до 100 знаков', async () => {
+  const { mergeSubscription } = await import('../extension/lib/subscriptions.js');
+  const { normalize } = await import('../extension/lib/storage.js');
+  const st = normalize({ subscriptions: [SUB] });
+  const name = (title) => mergeSubscription(st, 'u_1', { servers: [NL], errors: [], title }, 5).patch.subscriptions[0].name;
+  assert.equal(name('  \u202eПровайдер\nVPN\x00\u200f\u2066\u061c\x7f\x9b  '), 'Провайдер VPN');
+  assert.equal(name('\u202a\u202b\u202c\u202d\u2067\u2068\u2069\u200e \t\r\n'), 'Тест', 'одни управляющие — прежнее имя');
+  assert.equal(name('Я'.repeat(150)), 'Я'.repeat(100));
+  assert.ok(name(`a${'😀'.repeat(150)}`).isWellFormed(), 'обрезка не рвёт эмодзи пополам');
+  assert.equal(name(42), 'Тест', 'не строка — прежнее имя');
+  assert.equal(name('Обычное имя'), 'Обычное имя');
+});
+
+// Аудит № 21 и № 8: имена из резервной копии чистятся той же функцией; имя подписки по умолчанию —
+// хост адреса подписки без того, что прилипло к нему («;ключ»), как на экране подписки (maskUrl).
+test('№ 21, 8: имена из копии без управляющих символов; имя подписки по умолчанию — хост без «;ключа»', async () => {
+  const { subHost } = await import('../extension/lib/subscriptions.js');
+  assert.equal(subHost('https://sub.example.com;ключ/api/SECRET'), 'sub.example.com');
+  assert.equal(subHost('https://sub.example.com;KEY'), 'sub.example.com');
+  assert.equal(subHost('https://user:pass@sub.example.com/x'), 'sub.example.com');
+  assert.equal(subHost('https://xn--e1afmkfd.xn--p1ai/x'), 'пример.рф');
+  assert.equal(subHost('https://пример.рф;ключ/x'), 'пример.рф');
+  assert.equal(subHost('http://[2001:db8::1]:8080/x'), '[2001:db8::1]');
+  assert.equal(subHost('не адрес'), 'Подписка');
+
+  const parse_links = () => ({ servers: [{ ...NL, link: 'vless://x@nl.example.com:443' }], errors: [] });
+  const { c, store } = setup({ local: { settings: { language: 'ru' }, siteSetsApplied: true }, host: { parse_links } });
+  await c.init();
+  await c.importBackup(JSON.parse(JSON.stringify({
+    type: 'backup',
+    servers: [{ id: 'a', link: 'vless://x@nl.example.com:443', name: '\u202eNL\r\nFAKE 2026-12-03\x00' }],
+    subscriptions: [
+      { id: 'u1', url: 'https://sub.example.com;ключ/api', name: '\u2066\u200f ' },
+      { id: 'u2', url: 'https://sub.example.com/x', name: '\u202eПодписка\x1b[31m' },
+    ],
+  })));
+  assert.equal(store.local.servers[0].name, 'NL  FAKE 2026-12-03');
+  assert.deepEqual(store.local.subscriptions.map((s) => s.name), ['sub.example.com', 'Подписка[31m']);
+});

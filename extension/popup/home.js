@@ -2,17 +2,18 @@
 // «Российские сайты без VPN», блок «Этот сайт» (кнопки «Через VPN» и «Без VPN», сервер для сайта,
 // «Домены этой вкладки»), ошибки и шаги установки компаньона; под экраном — клавиша питания с лампочкой.
 
-import { addSummary, countryCode, fillActions, freshPing, noFlags, parseAction, pingBars, pingReason, send, shownName, splitFlag } from '../lib/format.js';
+import { addSummary, autoKeyToast, autoKeyView, countryCode, fillActions, freshPing, noFlags, parseAction, pingBars, pingReason, send, shownName, splitFlag, webrtcWarnShown } from '../lib/format.js';
 import { t } from '../lib/i18n.js';
 import { routeFor, routeIn, ruleServer, ruleTable } from '../lib/rules.js';
 import { siteOf } from '../lib/tabdomains.js';
 import { stillAttached } from '../lib/sitedomains.js';
 import { normalizeDomain, parents, toUnicode } from '../lib/domains.js';
-import { DOWNLOAD_URL, DOWNLOAD_ZIP_URL, MIN_HOST_VERSION, docsUrl, installSteps, olderThan, outdatedMessage } from '../lib/companion.js';
+import { DOWNLOAD_URL, DOWNLOAD_ZIP_URL, MIN_HOST_VERSION, RECOMMENDED_HOST_VERSION, docsUrl, hostUpdateShown, installSteps, olderThan, outdatedMessage } from '../lib/companion.js';
 import { $, barsEl, el, setIcon, toast } from './ui.js';
 import { S, currentServer, defineTab, openScreen, showTab, updateLight, vpnOn } from './state.js';
 import { openPicker } from './picker.js';
 import { openDiag } from './diag.js';
+import { AUTO, shortName } from '../lib/auto.js';
 import { SITE_PERMS, checkPerm, renderPermCards } from './siteperm.js';
 
 const LOG_HINT = { text: 'hint.log', go: 'diag', goText: 'hint.openDiag' };
@@ -58,7 +59,7 @@ let problemGo = null;
 // не отвечает), не горит — выключено. Состояние всегда продублировано надписью на экране.
 const LED = {
   on: ['on', 'home.led.vpn'], connecting: ['blink', 'home.led.vpn'], rules: ['rules', 'home.led.rules'],
-  warn: ['error', 'home.led.error'], error: ['error', 'home.led.error'], off: ['off', 'home.led.vpn'], no_server: ['off', 'home.led.vpn'],
+  warn: ['error', 'home.led.error'], error: ['error', 'home.led.error'], off: ['off', 'home.led.vpn'], no_server: ['error', 'home.led.error'],
 };
 
 function render() {
@@ -73,7 +74,13 @@ function render() {
     const fresh = freshPing(server); // пинг моложе минуты — без нового запроса через сервер
     if (fresh) ping = { serverId: server.id, ...fresh, reason: pingReason(server) };
   }
-  if (state === 'on' && ping.serverId === server?.id && ping.error) state = 'warn';
+  // Авто (STYLE.md, «Режим Авто»): текущий сервер молчит — «Авто ищет другой», не ответил никто —
+  // «Ни один сервер не ответил»: то же «Нет ответа», но без совета выбрать другой сервер. Свой пинг
+  // окна в режиме Авто — одиночная проверка: его неудача не беда, а повод Авто проверить сервер
+  // (Controller.pingCurrent): засчитывается неудача, только когда в том же заходе ответил другой сервер.
+  const auto = view.autoServer ? st?.auto || null : null;
+  if (state === 'on' && !auto && ping.serverId === server?.id && ping.error) state = 'warn';
+  if (auto && state === 'on' && (auto.phase === 'searching' || auto.phase === 'nobody')) state = 'warn';
 
   const power = $('power');
   power.dataset.state = state;
@@ -94,10 +101,11 @@ function render() {
   const name = server ? splitFlag(server.name).name : '';
   const texts = {
     off: [t('home.lcd.off'), t(server ? 'home.lcd.off.detail' : 'home.detail.offNoServer')],
-    no_server: [t('home.status.no_server'), t('home.detail.no_server')],
+    // VPN включён, а сервера нет — ошибка (STYLE.md): строка ниже — по настройке «Если сервер недоступен».
+    no_server: [t('home.status.no_server'), t(st?.blocked ? 'home.detail.no_server.blocked' : 'home.detail.no_server.direct')],
     connecting: [t('home.status.connecting'), server ? shownName(server.name) : ''],
     on: [t('home.lcd.on'), t('home.lcd.on.detail')],
-    warn: [t('home.err.noAnswer'), warnDetail(server ? shownName(server.name) : '')],
+    warn: [t('home.err.noAnswer'), autoWarn(auto, server) ?? warnDetail(server ? shownName(server.name) : '')],
     error: [errorName(st?.code), st?.message || ''],
     rules: [t('home.lcd.off'), t('home.lcd.rules.detail', { n: st?.viaVpn ?? 0 })],
   };
@@ -109,10 +117,23 @@ function render() {
   status.classList.remove('small');
   status.classList.toggle('small', status.scrollWidth > status.clientWidth);
   $('detail').textContent = noFlags(detail);
+  const note = autoNoteText(st, state, trouble);
+  if (note) $('detail').textContent = note;
 
-  $('conflict').hidden = !st?.conflict;
-  // Защита WebRTC должна стоять, а ею управляет другое расширение.
-  $('webrtcWarn').hidden = !(view.enabled && view.settings.webrtcProtection && (st?.webrtc === 'other' || st?.webrtc === 'blocked'));
+  // Конфликт: прокси Chrome управляет другое расширение или он задан политикой компьютера — у каждого своя рамка.
+  const policy = st?.control === 'not_controllable';
+  $('conflict').hidden = !st?.conflict || policy;
+  $('policy').hidden = !(st?.conflict && policy);
+  renderUpdate();
+  // Переключатель «Авто» на корпусе: включён, пока Авто включён; без серверов недоступен.
+  const key = autoKeyView(S.view);
+  $('autoKey').setAttribute('aria-checked', String(key.checked));
+  $('autoKey').disabled = key.disabled;
+  // Защита WebRTC должна стоять (VPN включён, работают правила «через VPN» или VPN включён без
+  // сервера), а ею управляет другое расширение или политика компьютера.
+  $('webrtcWarn').hidden = !webrtcWarnShown(st);
+  // blocked — запрещено политикой компьютера, other — управляет другое расширение.
+  $('webrtcWarnText').textContent = t(st?.webrtc === 'blocked' ? 'home.webrtc.policy' : 'home.webrtc.text');
   if (trouble) {
     // Причина уже написана строкой под статусом: в рамке ниже остаются подсказка, шаги и ссылки.
     showProblem(trouble.code, trouble.message);
@@ -123,15 +144,25 @@ function render() {
   // Верхняя строка: сигнал, имя сервера, задержка (или «нет ответа»), уголок.
   $('serverRow').hidden = !server;
   if (server) {
-    const bars = pingBars(server);
-    const ms = ping.serverId === server.id && ping.ms ? ping.ms : server.lastPingMs > 0 ? server.lastPingMs : 0;
-    $('srvBars').replaceChildren(barsEl(server));
-    $('srvName').textContent = name;
-    $('srvName').title = shownName(server.name);
+    // Авто: метка перед именем; пока выбирает — «выбираю…» и погашенный сигнал; молчит — «нет ответа».
+    const phase = auto?.phase;
+    const choosing = phase === 'choosing';
+    const silent = phase === 'searching' || phase === 'nobody';
+    const shown = choosing ? { ...server, lastPingMs: null, lastPingError: null }
+      : silent ? { ...server, lastPingMs: null, lastPingError: server.lastPingError || t('common.noAnswer') }
+        : auto?.ms ? { ...server, lastPingMs: auto.ms } : server;
+    const bars = pingBars(shown);
+    const ms = choosing || silent ? 0 : auto?.ms || (ping.serverId === server.id && ping.ms ? ping.ms : server.lastPingMs > 0 ? server.lastPingMs : 0);
+    $('srvBars').replaceChildren(barsEl(shown));
+    $('srvAuto').hidden = !view.autoServer;
+    $('srvName').textContent = choosing ? t('auto.choosing') : name;
+    $('srvName').title = choosing ? '' : shownName(server.name);
     // Сервер не ответил на пинг — словами, а не только погасшими столбиками.
-    $('srvMs').textContent = bars.n === 0 ? t('common.noAnswer') : ms ? t('fmt.ms', { ms }) : '';
-    $('srvMs').classList.toggle('fail', bars.n === 0);
-    $('serverRow').setAttribute('aria-label', `${t('home.server')}: ${name}, ${bars.title}`);
+    $('srvMs').textContent = choosing ? '' : bars.n === 0 ? t('common.noAnswer') : ms ? t('fmt.ms', { ms }) : '';
+    $('srvMs').classList.toggle('fail', bars.n === 0 && !choosing);
+    $('serverRow').setAttribute('aria-label', !view.autoServer ? `${t('home.server')}: ${name}, ${bars.title}`
+      : choosing ? t('home.auto.aria.choosing')
+        : t('home.auto.aria', { server: name, ping: bars.n === 0 ? t('common.noAnswer') : ms ? t('home.auto.aria.ms', { ms }) : bars.title }));
   }
   $('homeAdd').hidden = view.servers.length > 0;
   // «Российские сайты — без VPN» — настройка ruDirect (та же галочка — в «Настройках»).
@@ -141,6 +172,28 @@ function render() {
   renderPermCards();
 
   if (state === 'on' && ping.serverId !== server.id) checkPing(server.id);
+}
+
+// autoWarn — строка под «Нет ответа» в режиме Авто (STYLE.md, «Режим Авто»): совет «выберите другой
+// сервер» не нужен — сервер выбирает Авто. Имя — до 12 знаков. null — Авто выключен.
+function autoWarn(auto, server) {
+  if (!S.view.autoServer) return null;
+  const how = S.view.settings.onFailure === 'direct' ? 'direct' : 'block';
+  if (auto?.phase === 'nobody') return t(`home.auto.nobody.${how}`);
+  return t(`home.auto.searching.${how}`, { server: shortName(server ? splitFlag(server.name).name : '') });
+}
+
+// autoNoteText — сообщение Авто о смене сервера: 30 минут вместо обычной строки под крупной надписью.
+// Не показывается при беде и пока видна строка об обновлении (STYLE.md, пункт 24). Имена — до 12 знаков.
+let noteTimer = null;
+function autoNoteText(st, state, trouble) {
+  clearTimeout(noteTimer);
+  const n = S.view.autoServer ? st?.autoNote : null;
+  if (!n || trouble || S.update || (state !== 'on' && state !== 'rules')) return '';
+  const left = n.at + AUTO.noteMs - Date.now();
+  if (left <= 0) return '';
+  noteTimer = setTimeout(render, left + 50);
+  return t(`auto.note.${n.reason}`, { to: shortName(splitFlag(n.to).name), from: shortName(splitFlag(n.from).name) });
 }
 
 // warnDetail — текущий сервер не ответил: почему (если известно) и что будет с сайтами. Причина —
@@ -169,6 +222,33 @@ function showProblem(code, message) {
   $('problem').hidden = false;
 }
 
+// Новая версия из магазина ждёт перезапуска: компаньон нужен, без спроса фон VPN не прерывает.
+// После «Обновить» кнопка недоступна, а верхняя строка — «Перезапускаюсь…», пока окно не закроется.
+let restarting = false;
+function renderUpdate() {
+  // «Обновите компаньон» (STYLE.md, пункт 25): компаньон старше советуемого, но ещё годится.
+  $('hostUpdate').hidden = !hostUpdateShown(S.status?.hostVersion, S.update);
+  $('hostUpdateText').textContent = t('home.hostUpdate.text', { version: RECOMMENDED_HOST_VERSION });
+  $('update').hidden = !S.update;
+  $('updateText').textContent = !S.update ? '' : restarting ? t('home.update.restarting') : t('home.update.text', { version: S.update });
+  $('updateBtn').disabled = restarting;
+}
+
+// «Скачать»: страница последнего выпуска на GitHub — там архив компаньона и его SHA-256.
+$('hostUpdateBtn').addEventListener('click', () => chrome.tabs.create({ url: DOWNLOAD_URL }));
+
+// «Обновить»: фон снимает прокси и ядро и перезапускает расширение — окно закроется само.
+$('updateBtn').addEventListener('click', async () => {
+  restarting = true;
+  renderUpdate();
+  const resp = await send({ type: 'applyUpdate' });
+  if (!resp?.ok) {
+    restarting = false;
+    renderUpdate();
+    toast(resp?.error?.message || t('common.failed'), 'error');
+  }
+});
+
 $('problemGo').addEventListener('click', () => {
   if (!problemGo) return;
   if (problemGo.url) chrome.tabs.create({ url: docsUrl(problemGo.url) });
@@ -196,10 +276,10 @@ function renderSite() {
   if ($('site').hidden) return;
   if (!$('siteDomain').options.length) fillDomains();
   const domain = $('siteDomain').value;
-  const r = routeFor(view, S.site.host, S.ruDomains);
+  const r = routeFor(view, S.site.host, S.ruDomains, { noServerAsVpn: true });
   const exact = exactRule(domain);
   const local = r.kind === 'local';
-  const on = vpnOn();
+  const on = vpnOn() || (view.enabled && !currentServer()); // VPN включён без сервера — путь как при VPN
 
   // sleeping — правило «через VPN» есть, но сработать не может: VPN выключен, а правила при
   // выключенном VPN отключены. off — правило для этого домена отключено. В жёлтой строке — кнопка
@@ -214,7 +294,7 @@ function renderSite() {
     // via — сайт идёт по правилу другого сайта: его домен привязан к тому правилу («домен сайта»).
     const parts = [
       r.via ? t('home.why.ruleVia', { domain: toUnicode(r.rule.domain), via: toUnicode(r.via) }) : t('home.why.rule', { domain: toUnicode(r.rule.domain) }),
-      r.kind === 'vpn' ? t('home.why.throughServer', { server: splitFlag(r.server.name).name }) : t('common.withoutVpn'),
+      r.kind === 'vpn' ? (r.server ? t('home.why.throughServer', { server: splitFlag(r.server.name).name }) : t('home.why.throughVpn')) : t('common.withoutVpn'),
     ];
     if (!r.via && r.rule.siteDomains.length) parts.push(t('n.siteDomains', { n: r.rule.siteDomains.length }));
     why = parts.join(' · ');
@@ -460,6 +540,19 @@ async function checkPing(serverId) {
   }
   render();
 }
+
+// Переключатель «Авто» на корпусе: тот же путь, что строка «Авто» в выборе сервера (setAuto). Выключили — текущий
+// сервер остаётся; включили — Авто выберет сервер сам (при выключенном VPN — при включении).
+$('autoKey').addEventListener('click', async () => {
+  const on = !S.view.autoServer;
+  const server = currentServer();
+  const resp = await send({ type: 'setAuto', on });
+  if (!resp?.ok) {
+    toast(resp?.error?.message || t('common.failed'), 'error');
+    return;
+  }
+  toast(autoKeyToast(on, server, t));
+});
 
 $('power').addEventListener('click', async () => {
   busy = true;

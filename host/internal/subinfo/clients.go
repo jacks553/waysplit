@@ -17,7 +17,8 @@ type Client struct {
 //   - v2rayNG 2.3.15: util/HttpUtil.kt → "v2rayNG/<версия>";
 //   - Hiddify 5.5.5: lib/core/model/app_info_entity.dart →
 //     "HiddifyNext/<версия> (<ОС>) like ClashMeta v2ray sing-box";
-//   - sing-box для Android (SFA): utils/HTTPClient.kt → "SFA (sing-box <версия>; language <язык>)";
+//   - sing-box для Android (SFA): utils/HTTPClient.kt → "SFA (sing-box <версия>; language <язык>)",
+//     версия — как у ядра sing-box в tools/cores.json;
 //   - Clash Verge Rev 2.5.10: src-tauri/src/utils/network.rs → "clash-verge/v<версия>";
 //   - mihomo 1.19.33: config/config.go GlobalUA → "clash.meta/" + версия (в выпусках — с «v»).
 var Clients = []Client{
@@ -26,7 +27,7 @@ var Clients = []Client{
 	{"Happ 3.24.1", "Happ/3.24.1"},
 	{"v2rayNG 2.3.15", "v2rayNG/2.3.15"},
 	{"Hiddify 5.5.5", "HiddifyNext/5.5.5 (windows) like ClashMeta v2ray sing-box"},
-	{"sing-box (SFA)", "SFA (sing-box 1.14.4; language ru_RU)"},
+	{"sing-box (SFA)", "SFA (sing-box 1.14.7; language ru_RU)"},
 	{"Clash Verge Rev 2.5.10", "clash-verge/v2.5.10"},
 	{"mihomo 1.19.33", "clash.meta/v1.19.33"},
 }

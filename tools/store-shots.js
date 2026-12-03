@@ -5,8 +5,8 @@
 //
 // Настоящее окно расширения на вымышленных данных — копия расширения с подделкой компаньона
 // (tools/shots-lib.js). Окно показано на фоне в цветах значка с подписью — как его видно на панели
-// Chrome. Кадры: 1 — «Главная» (подключено, «Этот сайт» — без VPN по правилу); 2 — выбор сервера
-// (избранное, подписка, столбики сигнала); 3 — правила сайтов (у одного — «+4 домена сайта»); 4 — серверы с подпиской;
+// Chrome. Кадры: 1 — «Главная» (подключено, Авто включён, «Этот сайт» — без VPN по правилу); 2 — выбор
+// сервера (первая строка «Авто», избранное, подписка, столбики сигнала); 3 — правила сайтов (у одного — «+4 домена сайта»); 4 — серверы с подпиской;
 // 5 — два вида окна рядом: новое (тёмный корпус) и классическое (светлая тема), подпись над окнами.
 // На кадрах 1–4 — новое окно с тёмным корпусом: таким его видят изначально (версия 1.3.0).
 
@@ -23,14 +23,14 @@ const outDir = resolve(args.find((a) => !a.startsWith('--')) || join(root, 'stor
 const CAPTIONS = {
   ru: [
     ['VPN только для Chrome', 'Нужные сайты идут через ваш сервер, остальные без VPN. Другие программы на компьютере VPN не затрагивает.'],
-    ['Ваши серверы под рукой', 'Ссылки VLESS, XHTTP и Hysteria2 или подписка провайдера. Поиск, пинг и избранное: сервер выбирается в одно касание.'],
+    ['Автовыбор сервера', 'Waysplit сам берёт быстрый сервер и меняет его, если тот перестал отвечать. Можно выбрать и вручную: поиск, пинг, избранное.'],
     ['Свой путь для каждого сайта', 'Через VPN, через выбранный сервер или без VPN. Правило для открытого сайта задаётся прямо на главной.'],
     ['Подписки обновляются сами', 'Трафик, срок действия и сообщения провайдера видно сразу. Серверы подписки и свои стоят в одном списке.'],
     ['Два вида окна', 'Новый и классический. Переключается кнопкой Waysplit в шапке. Светлая и тёмная тема в обоих.'],
   ],
   en: [
     ['VPN for Chrome only', 'The sites you choose go through your server, the rest go without VPN. Other programs on your computer are not affected.'],
-    ['Your servers at hand', 'VLESS, XHTTP and Hysteria2 links, or a subscription from your provider. Search, ping and favorites: pick a server in one click.'],
+    ['Auto-pick server', 'Waysplit takes a fast server and switches if it stops responding. You can also pick one by hand: search, ping, favorites.'],
     ['A route for every site', 'Through VPN, through a server you choose, or without VPN. The rule for the open site is right on the Home tab.'],
     ['Subscriptions update automatically', 'Traffic, expiry date and provider messages at a glance. Subscription servers and your own in one list.'],
     ['Two designs', 'New and classic. Switch with the Waysplit button in the popup header. Light and dark themes are in both.'],
@@ -57,8 +57,10 @@ body { font-family: "Segoe UI", system-ui, sans-serif; color: #fff; overflow: hi
 .stage { --z: 1.2; height: 100%; box-sizing: border-box; padding: 0 96px 0 96px;
   display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 64px; }
 .caption img { display: block; margin: 0 0 8px -16px; }
-.caption h1 { font-size: 46px; line-height: 1.15; margin: 0 0 18px; font-weight: 700; letter-spacing: -0.5px; }
-.caption p { font-size: 23px; line-height: 1.45; margin: 0; max-width: 540px; opacity: 0.94; }
+/* Перенос без одинокого слова на последней строке: заголовок делится на строки поровну, у абзаца
+   последняя строка не из одного слова. Тексты подписей от этого не меняются. */
+.caption h1 { font-size: 46px; line-height: 1.15; margin: 0 0 18px; font-weight: 700; letter-spacing: -0.5px; text-wrap: balance; }
+.caption p { font-size: 23px; line-height: 1.45; margin: 0; max-width: 540px; opacity: 0.94; text-wrap: pretty; }
 .window { width: calc(400px * var(--z)); height: calc(600px * var(--z)); border-radius: 14px; overflow: hidden;
   box-shadow: 0 28px 70px rgba(4, 20, 60, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.15); }
 iframe { display: block; border: 0; width: 400px; height: 600px; transform: scale(var(--z)); transform-origin: 0 0; }
@@ -105,6 +107,10 @@ async function main() {
     await msg({ type: 'setSetting', key: 'themeLcd', value: 'dark' });
     await msg({ type: 'setSetting', key: 'theme', value: 'light' });
     await msg({ type: 'toggle', enabled: true });
+    // Авто включён (версия 1.4.0): на кадре 1 — переключатель «Автовыбор сервера» и метка «Авто», на
+    // кадре 2 — выбор сервера с первой строкой «Авто». Кандидаты — избранные; Авто выбирает за секунду.
+    await msg({ type: 'setAuto', on: true });
+    await sleep(1500);
 
     const stage = await chrome.page(1280, 800);
     // Открытая вкладка браузера «как будто» — адрес из localStorage (задаётся перед каждым кадром).

@@ -49,6 +49,12 @@ const controller = new Controller({
     ]),
   },
   host,
+  // Номер версии и перезапуск — для обновления из магазина (Controller.applyUpdate). Перезапуск — чуть
+  // позже, чтобы окно успело получить ответ на «Обновить».
+  runtime: {
+    version: chrome.runtime.getManifest().version,
+    reload: () => setTimeout(() => chrome.runtime.reload(), 100),
+  },
   alarms: {
     start: () => chrome.alarms.create(WATCHDOG, { periodInMinutes: 1 }),
     stop: () => chrome.alarms.clear(WATCHDOG),
@@ -93,8 +99,24 @@ chrome.runtime.onInstalled.addListener((details) => {
   controller.init();
   if (details.reason === 'install') chrome.tabs.create({ url: 'welcome/welcome.html' }); // «Начало работы»
 });
+// Обновление из магазина (версия 1.3.1). Chrome ставит его, только когда расширение простаивает, а
+// соединение с компаньоном держит фон живым, пока работает VPN или правила. Компаньон не нужен —
+// перезапуск сразу; нужен — окно предлагает «Обновить» (Controller.updateAvailable).
+function onUpdateAvailable(details) {
+  return controller.init().then(() => controller.updateAvailable(details?.version));
+}
+chrome.runtime.onUpdateAvailable.addListener(onUpdateAvailable);
+// Для tools/chrome-check.js: настоящего обновления из магазина там нет, обработчик вызывается вручную.
+globalThis.waysplitUpdateAvailable = onUpdateAvailable;
+// Режим «Авто» для tools/chrome-check.js: укоротить интервалы (числа из lib/auto.js) и посмотреть память.
+globalThis.waysplitAuto = {
+  tune: (numbers) => controller.auto.tune(numbers),
+  state: () => ({ running: controller.auto.running, view: controller.auto.view, mem: structuredClone(controller.auto.mem) }),
+};
+// Сторож и смена прокси будят фон и в новом сеансе Chrome: сначала init (он выключает VPN при «При
+// запуске Chrome: VPN выключен»), потом reconcile. Без init VPN успевал включиться и тут же выключиться.
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === WATCHDOG) controller.reconcile();
+  if (alarm.name === WATCHDOG) controller.init().then(() => controller.reconcile());
   if (alarm.name === SUBSCRIPTIONS) controller.init().then(() => controller.updateDueSubscriptions());
 });
 chrome.proxy.onProxyError.addListener((details) => {
@@ -102,7 +124,7 @@ chrome.proxy.onProxyError.addListener((details) => {
   controller.proxyError(details);
 });
 // Прокси Chrome изменился (например, включили Browsec) — проверить, кто им управляет.
-chrome.proxy.settings.onChange.addListener(() => controller.reconcile());
+chrome.proxy.settings.onChange.addListener(() => controller.init().then(() => controller.reconcile()));
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabDomains.forget(tabId);
   collector.forget(tabId);
@@ -121,6 +143,8 @@ function watchRequests() {
     if (seen.navigated) controller.clearSiteNew(d.tabId); // новая страница — подсказка «обновите вкладку» не нужна
     else collector.seen(d.tabId, seen.top, seen.host);
   }, { urls: ['<all_urls>'] });
+  // Запрос сайта не прошёл — Авто проверит текущий сервер сразу (Controller.requestError).
+  chrome.webRequest.onErrorOccurred.addListener((d) => controller.requestError(d), { urls: ['<all_urls>'] });
 }
 watchRequests();
 chrome.permissions.onAdded.addListener(watchRequests);
@@ -134,6 +158,7 @@ const commands = {
   setFavorite: (msg) => controller.setFavorite(msg.id, msg.on === true),
   fastest: () => controller.fastest(),
   select: (msg) => controller.select(msg.id),
+  setAuto: (msg) => controller.setAuto(msg.on === true),
   rename: (msg) => controller.rename(msg.id, msg.name),
   remove: (msg) => controller.remove(msg.id),
   reorder: (msg) => controller.reorder(Array.isArray(msg.ids) ? msg.ids : []),
@@ -152,6 +177,7 @@ const commands = {
   checkSubscription: (msg) => controller.checkSubscription(msg.id, msg.device === true),
   removeSubscription: (msg) => controller.removeSubscription(msg.id),
   renameSubscription: (msg) => controller.renameSubscription(msg.id, msg.name),
+  applyUpdate: () => controller.applyUpdate(),
   exportBackup: () => controller.exportBackup(),
   importBackup: (msg) => controller.importBackup(msg.data),
   exitIp: () => controller.exitIp(),

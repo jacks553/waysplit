@@ -5,7 +5,8 @@
 // окно из другой папки расширения (например, из ветки main: там оно лежит в popup/) теми же шагами
 // и с теми же данными: кадры можно сравнить попиксельно. Отличаться должны только шапка (значок и
 // название стали кнопкой оформления) и настройки (появилась строка «Вид окна»).
-// Обе темы, 400×600: четыре вкладки, выбор сервера, меню кнопки оформления, настройки у выбора темы. Данные вымышленные,
+// Обе темы, 400×600: четыре вкладки, выбор сервера, меню кнопки оформления, строка об обновлении,
+// настройки у выбора темы. Данные вымышленные,
 // компаньон — подделка (tools/shots-lib.js). В git папка с кадрами не попадает.
 
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -35,7 +36,12 @@ async function main() {
 
     const pop = await chrome.page(400, 600);
     // Открытая вкладка браузера «как будто».
-    await pop.inject(`if (location.pathname.endsWith('/popup.html')) chrome.tabs.query = async () => [{ id: 4242, active: true, url: 'https://shop.example.org/catalog' }];`);
+    // «Обновить»: настоящий фон перезапустил бы расширение и закрыл окно — для кадра ответа нет.
+    await pop.inject(`if (location.pathname.endsWith('/popup.html')) {
+      chrome.tabs.query = async () => [{ id: 4242, active: true, url: 'https://shop.example.org/catalog' }];
+      const real = chrome.runtime.sendMessage.bind(chrome.runtime);
+      chrome.runtime.sendMessage = async (msg, ...rest) => (msg?.type === 'applyUpdate' ? new Promise(() => {}) : real(msg, ...rest));
+    }`);
     const click = (sel) => `document.querySelector(${JSON.stringify(sel)}).click()`;
     const tab = (name) => click(`.tabbar .tab[data-tab="${name}"]`);
     const pause = 'await new Promise((r) => setTimeout(r, 300))';
@@ -47,12 +53,16 @@ async function main() {
       ['picker', click('#serverRow')],
       // Кнопка оформления в шапке: меню открыто (в окне версии 1.2.1 такой кнопки нет).
       ...(baseline ? [] : [['look-menu', `document.getElementById('lookBtn').focus(); document.getElementById('lookBtn').click()`]]),
+      // Новая версия из магазина ждёт перезапуска (версия 1.3.1; в окне 1.2.1 такой строки нет).
+      ...(baseline ? [] : [['update', `await chrome.storage.session.set({ update: '1.3.2' })`],
+        ['update-restarting', `await chrome.storage.session.set({ update: '1.3.2' }); ${pause}; ${pause}; ${click('#updateBtn')}`]]),
       // Настройки у выбора темы: в классическом окне над темой стоит выбор оформления.
       ['settings-look', `${tab('settings')}; ${pause}; document.getElementById('theme').scrollIntoView({ block: 'center' })`],
     ];
     for (const theme of ['light', 'dark']) {
       await msg({ type: 'setSetting', key: 'theme', value: theme });
       for (const [name, prep] of FRAMES) {
+        if (!baseline) await ctl.eval(`chrome.storage.session.set({ update: '' })`); // строка об обновлении — только на своём кадре
         await pop.goto(`${base}/${windowPath}`);
         await pop.eval(`(async () => { await new Promise((r) => setTimeout(r, 600)); ${prep}; await new Promise((r) => setTimeout(r, 600)); return 1; })()`);
         const info = await pop.eval(`({ path: location.pathname, ready: document.documentElement.classList.contains('ready'), design: !!document.getElementById('design') })`);

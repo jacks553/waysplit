@@ -64,6 +64,16 @@ func goBinary() string {
 	return filepath.Join(os.Getenv("LOCALAPPDATA"), "Programs", "go", "bin", "go.exe")
 }
 
+// releaseTag — тег выпускной сборки компаньона: в ней не действуют отладочные переменные
+// WAYSPLIT_SINGBOX и WAYSPLIT_XRAY (host/internal/corebin, env_release.go).
+const releaseTag = "release"
+
+// companionBuildArgs — go build выпускного компаньона: с тегом release и повторяемо (-trimpath —
+// без путей этого компьютера, -buildvcs=false — без сведений git).
+func companionBuildArgs(exePath string) []string {
+	return []string{"build", "-tags=" + releaseTag, "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", exePath, "."}
+}
+
 func goCmd(dir string, args ...string) *exec.Cmd {
 	cmd := exec.Command(goBinary(), args...)
 	cmd.Dir = dir
@@ -106,7 +116,7 @@ type module struct{ path, version, dir string }
 
 // depModules — модули, код которых попадает в exe (кроме самого Waysplit).
 func depModules(hostDir string) ([]module, error) {
-	out, err := goCmd(hostDir, "list", "-deps", "-f",
+	out, err := goCmd(hostDir, "list", "-deps", "-tags="+releaseTag, "-f",
 		`{{with .Module}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Version}}{{"\t"}}{{.Dir}}{{end}}{{end}}`, ".").Output()
 	if err != nil {
 		return nil, fmt.Errorf("go list -deps: %w", err)
@@ -306,7 +316,7 @@ func buildCompanion(root, coresDir string, draft bool) error {
 		return err
 	}
 	defer os.Remove(sysoPath)
-	build := goCmd(hostDir, "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", exePath, ".")
+	build := goCmd(hostDir, companionBuildArgs(exePath)...)
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	err = build.Run()
 	os.Remove(sysoPath)

@@ -13,7 +13,7 @@ import (
 	"waysplit/host/internal/singbox"
 )
 
-const version = "1.3.0"
+const version = "1.4.0"
 
 const usage = `waysplit-host %s — компаньон расширения Waysplit.
 
@@ -51,7 +51,9 @@ func main() {
 	migrateOnStart() // переход с LinkVPN: до того, как что-то появится в новой папке данных (migrate.go)
 	for _, a := range args {
 		if strings.HasPrefix(a, "chrome-extension://") {
-			runNativeMessaging(a) // в stdout здесь — только сообщения для Chrome
+			if err := runNativeMessaging(a); err != nil { // в stdout здесь — только сообщения для Chrome
+				os.Exit(1)
+			}
 			return
 		}
 	}

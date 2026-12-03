@@ -22,8 +22,8 @@ var Engine = &singbox.Engine{
 	RunArgs: func(config, _ string) []string { return []string{"run", "-c", config} },
 }
 
-// FindBinary ищет xray.exe рядом с компаньоном; для отладки путь можно задать переменной
-// окружения WAYSPLIT_XRAY.
+// FindBinary ищет xray.exe рядом с компаньоном; в отладочной сборке путь можно задать
+// переменной окружения WAYSPLIT_XRAY (в выпускной она не действует, corebin.Find).
 func FindBinary() (string, error) {
 	if p := corebin.Find("WAYSPLIT_XRAY", "xray.exe"); p != "" {
 		return p, nil

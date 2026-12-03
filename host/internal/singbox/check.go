@@ -24,8 +24,8 @@ func DataDir() string {
 	return filepath.Join(base, "Waysplit")
 }
 
-// FindBinary ищет sing-box.exe рядом с компаньоном; для отладки путь можно задать
-// переменной окружения WAYSPLIT_SINGBOX.
+// FindBinary ищет sing-box.exe рядом с компаньоном; в отладочной сборке путь можно задать
+// переменной окружения WAYSPLIT_SINGBOX (в выпускной она не действует, corebin.Find).
 func FindBinary() (string, error) {
 	if p := corebin.Find("WAYSPLIT_SINGBOX", "sing-box.exe"); p != "" {
 		return p, nil

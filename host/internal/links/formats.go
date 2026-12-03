@@ -42,16 +42,28 @@ func FormatName(f string) string {
 
 var clashRe = regexp.MustCompile(`(?m)^(proxies|proxy-providers)\s*:`)
 
+// MaxStructured — предел для подписки в виде JSON или YAML: их разбор берёт в памяти в десятки раз
+// больше самого текста (YAML на 10 МБ — больше 800 МБ). Списку ссылок и base64 хватает maxBody.
+const MaxStructured = 3 << 20
+
+// tooBigStructured — понятная фраза вместо разбора слишком большого JSON или YAML.
+func tooBigStructured(format string) error {
+	return msg.E("sub_too_big_format", "format", format, "mb", MaxStructured>>20)
+}
+
 // ConvertBody — тело подписки (уже раскодированное из base64, если было) → ссылки по одной на
 // строку. format "" — это и так ссылки, text возвращается как есть. skipped — записи, которые
-// не стали ссылками (протокол не поддерживается и т. п.). Ошибка — веб-страница или
-// непонятный JSON / YAML.
+// не стали ссылками (протокол не поддерживается и т. п.). Ошибка — веб-страница, непонятный
+// JSON / YAML или JSON / YAML больше MaxStructured.
 func ConvertBody(text, contentType string) (out string, format string, skipped []LineError, err error) {
 	t := strings.TrimSpace(text)
 	switch {
 	case strings.HasPrefix(t, "<") || strings.Contains(strings.ToLower(contentType), "text/html") && !strings.Contains(t, "://"):
 		return "", "", nil, msg.E("sub_html")
 	case strings.HasPrefix(t, "{") || strings.HasPrefix(t, "["):
+		if len(t) > MaxStructured {
+			return "", "", nil, tooBigStructured("JSON")
+		}
 		var v any
 		if err := json.Unmarshal([]byte(t), &v); err != nil {
 			return "", "", nil, msg.E("sub_json_broken", "error", err.Error())
@@ -69,6 +81,9 @@ func ConvertBody(text, contentType string) (out string, format string, skipped [
 		}
 		return c.text(), format, c.skipped, nil
 	case clashRe.MatchString(t):
+		if len(t) > MaxStructured {
+			return "", "", nil, tooBigStructured("YAML")
+		}
 		var doc struct {
 			Proxies   []map[string]any `yaml:"proxies"`
 			Providers map[string]any   `yaml:"proxy-providers"`

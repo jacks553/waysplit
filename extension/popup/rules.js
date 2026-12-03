@@ -5,7 +5,7 @@
 // «+N доменов сайта»: домены, привязанные к правилу (lib/sitedomains.js). «Готовые наборы»,
 // импорт, экспорт и «Правила работают, когда VPN выключен» — в меню «⋯» вкладки.
 
-import { parseAction, send, shownName, splitFlag } from '../lib/format.js';
+import { parseAction, readJsonFile, send, shownName, splitFlag } from '../lib/format.js';
 import { has, t } from '../lib/i18n.js';
 import { toUnicode } from '../lib/domains.js';
 import { exportRules } from '../lib/rules.js';
@@ -292,11 +292,9 @@ function importRules() {
   input.addEventListener('change', async () => {
     const file = input.files[0];
     if (!file) return;
-    let data;
-    try {
-      data = JSON.parse(await file.text());
-    } catch {
-      toast(t('file.notJson'), 'error');
+    const { data, error } = await readJsonFile(file);
+    if (error) {
+      toast(error, 'error');
       return;
     }
     const resp = await send({ type: 'importRules', data });

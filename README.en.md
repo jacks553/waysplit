@@ -2,11 +2,13 @@
 
 [Русский](README.md)
 
-I made Waysplit for myself. I wanted the sites I choose to go through a VPN and the rest to go without it. Only through my own VLESS servers, not someone else's. It works only in Chrome and does not touch the rest of the computer. I use it myself and gave it to friends to try.
+I made Waysplit for myself. I wanted the sites I choose to go through a VPN and the rest to go without it. Only through my own VLESS and Hysteria2 servers, not someone else's. It works only in Chrome and does not touch the rest of the computer. I use it myself and gave it to friends to try.
 
 <img src="docs/img/home-en.png" width="320" alt="The Waysplit popup styled as a push-button phone: the greenish screen says the VPN is on, below is the rule for the open site, under the screen are the power key and the tabs">
 
 The popup has two designs: the new one in the picture and the classic one. To change the design or the theme, click the Waysplit name in the popup header.
+
+Waysplit can pick the server for you. The "Auto-pick server" switch to the right of the power key on the Home tab controls this. Waysplit takes a fast server and moves to another one if it disappears, gets slow or keeps dropping connections. The subscription screen has "Copy URL": use it to add the same subscription to an app on your phone.
 
 ## What you need
 
@@ -28,7 +30,7 @@ Checking the archive, updating and uninstalling are described on the page [Insta
 
 When you run `Install.cmd`, Windows may show the "Windows protected your PC" window. The companion has no paid digital signature, and Windows does not know it. Click "More info", then "Run anyway". The [help page](https://jacks553.github.io/waysplit/en/help.html#windows-warning) explains how to check the archive before running it and how to remove the warning in advance.
 
-## Manual install (fallback)
+## Manual install
 
 If the Chrome Web Store does not open for you, you can install the extension by hand from the archive [Waysplit-extension.zip](https://github.com/jacks553/waysplit/releases/latest/download/Waysplit-extension.zip). It is the same version as in the store and needs the same companion. Do not install a manual copy next to the store version in the same Chrome profile. The steps are on the [help page](https://jacks553.github.io/waysplit/en/help.html#manual).
 

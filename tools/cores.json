@@ -3,31 +3,31 @@
   "cores": [
     {
       "name": "sing-box",
-      "version": "1.14.4",
+      "version": "1.14.7",
       "author": "SagerNet",
       "license": "GPL-3.0-or-later",
-      "zip": "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-windows-amd64.zip",
-      "zipSha256": "99185d75d314a07dbba4a130c8ad986cbeb629a07927975636b341ca61f991df",
-      "sourceTree": "https://github.com/SagerNet/sing-box/tree/v1.14.4",
-      "sourceArchive": "https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.4.tar.gz",
-      "sourceName": "sing-box-1.14.4-source.tar.gz",
+      "zip": "https://github.com/SagerNet/sing-box/releases/download/v1.14.7/sing-box-1.14.7-windows-amd64.zip",
+      "zipSha256": "61b1041bf371c8c275fca15987419110a1a4f4fae3221d89b40c6b4b84cb9924",
+      "sourceTree": "https://github.com/SagerNet/sing-box/tree/v1.14.7",
+      "sourceArchive": "https://github.com/SagerNet/sing-box/archive/refs/tags/v1.14.7.tar.gz",
+      "sourceName": "sing-box-1.14.7-source.tar.gz",
       "files": [
-        { "from": "sing-box-1.14.4-windows-amd64/sing-box.exe", "name": "sing-box.exe", "sha256": "8f30682ee198855440d2a7fe070d5d3653793b2d01bb8c85eea88f93bbe7c8b9" },
-        { "from": "sing-box-1.14.4-windows-amd64/LICENSE", "name": "sing-box-LICENSE.txt", "sha256": "bb3805862b583aee73ad6f7805ec634747a37257a637a3069857843f05ea589c" }
+        { "from": "sing-box-1.14.7-windows-amd64/sing-box.exe", "name": "sing-box.exe", "sha256": "314ef85ceff7a847c8c44d99cbfabfb906b1c00e227655ad38b1dbbb2aa563a3" },
+        { "from": "sing-box-1.14.7-windows-amd64/LICENSE", "name": "sing-box-LICENSE.txt", "sha256": "bb3805862b583aee73ad6f7805ec634747a37257a637a3069857843f05ea589c" }
       ]
     },
     {
       "name": "Xray-core",
-      "version": "26.10.31",
+      "version": "26.11.9",
       "author": "XTLS",
       "license": "MPL-2.0",
-      "zip": "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-windows-64.zip",
-      "zipSha256": "2e04a9995a6f2ad1b28c0bb25c708ecb2695e43a1c9c7889c4b6ac2b48cf7a6a",
-      "sourceTree": "https://github.com/XTLS/Xray-core/tree/v26.10.31",
-      "sourceArchive": "https://github.com/XTLS/Xray-core/archive/refs/tags/v26.10.31.tar.gz",
-      "sourceName": "Xray-core-26.10.31-source.tar.gz",
+      "zip": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip",
+      "zipSha256": "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d",
+      "sourceTree": "https://github.com/XTLS/Xray-core/tree/v26.11.9",
+      "sourceArchive": "https://github.com/XTLS/Xray-core/archive/refs/tags/v26.11.9.tar.gz",
+      "sourceName": "Xray-core-26.11.9-source.tar.gz",
       "files": [
-        { "from": "xray.exe", "name": "xray.exe", "sha256": "d5b558191cccb1e92a5772b68b8cab67717b26f634b0f15153215f65ae982a7e" },
+        { "from": "xray.exe", "name": "xray.exe", "sha256": "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185" },
         { "from": "LICENSE", "name": "xray-LICENSE.txt", "sha256": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5" }
       ]
     }

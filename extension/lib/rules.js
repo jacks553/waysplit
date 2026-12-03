@@ -8,6 +8,7 @@
 
 import { proxyString } from './pac.js';
 import { isLocalHost, pacHost, parents } from './domains.js';
+import { PORT_RANGE } from './storage.js';
 
 // ruleTable — что куда идёт: домен → { rule, via, ru }. Сначала сами правила (via null), потом их
 // «домены сайта» (via — привязанный домен): своё правило домена побеждает привязку, из двух
@@ -67,8 +68,19 @@ export function pacRules(rules, servers, current, onFailure, ru = []) {
   return map;
 }
 
+// blockPort — порт, где нашего ядра заведомо нет: сразу за диапазоном портов серверов, а если там
+// портов уже нет (больше 65535) — сразу перед ним. PAC на него не открывает сайт, как PAC на
+// остановленное ядро.
+export function blockPort(start) {
+  return start + PORT_RANGE <= 65535 ? start + PORT_RANGE : start - 1;
+}
+
 // routingPlan — что должно стоять в Chrome при этом состоянии хранилища:
 //   vpnOn     — VPN включён и есть текущий сервер (всё через него, кроме правил);
+//   blocked   — VPN включён, а текущего сервера нет (удалили последний, подписка опустела) и стоит
+//               «не открывать сайт»: PAC не снимается, а блокирует — всё, что не попало в правила,
+//               идёт на blockPort. Правила работают как при включённом VPN: «без VPN» — напрямую,
+//               «через VPN» со своим сервером — через него, без своего сервера — тоже не откроется;
 //   rulesOnly — VPN выключен, но правила «через VPN» работают (настройка rulesWhenOff);
 //   pac       — { defaultProxy, rules } для buildPac или null (прокси не нужен вообще);
 //   needCore  — нужно ли ядро; viaVpn — сколько правил ведут через VPN («домены сайта» — часть
@@ -81,12 +93,13 @@ export function routingPlan(st, ruDomains = []) {
   const current = st.servers.find((s) => s.id === st.currentServerId) || null;
   const vpnOn = st.enabled && current !== null;
   const { onFailure, rulesWhenOff } = st.settings;
-  const active = vpnOn || rulesWhenOff;
+  const blocked = st.enabled && current === null && onFailure !== 'direct';
+  const active = vpnOn || blocked || rulesWhenOff;
   const rules = active ? pacRules(st.rules, st.servers, current, onFailure, ruList(st.settings, ruDomains)) : {};
   const viaVpn = active ? st.rules.filter((r) => r.enabled && r.action === 'proxy' && ruleServer(r, st.servers, current)).length : 0;
-  if (!vpnOn && viaVpn === 0) {
+  if (!vpnOn && !blocked && viaVpn === 0) {
     // Правила «без VPN» при выключенном VPN ничего не меняют — прокси не нужен.
-    return { current, vpnOn, rulesOnly: false, pac: null, needCore: false, viaVpn: 0, need: [] };
+    return { current, vpnOn, blocked, rulesOnly: false, pac: null, needCore: false, viaVpn: 0, need: [] };
   }
   const need = new Set(vpnOn ? [current.id] : []);
   for (const r of st.rules) {
@@ -94,12 +107,15 @@ export function routingPlan(st, ruDomains = []) {
     const s = ruleServer(r, st.servers, current);
     if (s) need.add(s.id);
   }
+  const defaultProxy = vpnOn ? proxyString(current.localPort, onFailure)
+    : blocked ? proxyString(blockPort(st.settings.portRangeStart)) : 'DIRECT';
   return {
     current,
     vpnOn,
-    rulesOnly: !vpnOn,
-    pac: { defaultProxy: vpnOn ? proxyString(current.localPort, onFailure) : 'DIRECT', rules },
-    needCore: true,
+    blocked,
+    rulesOnly: !vpnOn && !blocked,
+    pac: { defaultProxy, rules },
+    needCore: need.size > 0, // без сервера и без правил со своим сервером ядру делать нечего
     viaVpn,
     need: [...need].sort(),
   };
@@ -112,15 +128,17 @@ export function routingPlan(st, ruDomains = []) {
 //   inactive — правило есть, но не действует (VPN выключен и правила при выключенном VPN отключены);
 //   { kind: 'direct', rule: null, ru } — российский сайт при включённом «Российские сайты — без VPN»
 //   (ru — домен из набора), когда VPN включён: без переключателя он шёл бы через VPN.
-export function routeFor(st, host, ruDomains = []) {
+// noServerAsVpn — VPN включён, а сервера нет: путь как при включённом VPN (новое окно, STYLE.md,
+// «Состояния Главной»); server тогда может быть null. Классическое окно зовёт без него.
+export function routeFor(st, host, ruDomains = [], { noServerAsVpn = false } = {}) {
   if (isLocalHost(host)) return { kind: 'local', rule: null };
   const current = st.servers.find((s) => s.id === st.currentServerId) || null;
-  const vpnOn = st.enabled && current !== null;
+  const vpnOn = st.enabled && (current !== null || noServerAsVpn);
   const { rule, via, ru } = findRoute(st.rules, host, ruList(st.settings, ruDomains)) || { rule: null, via: null };
   if (rule && (vpnOn || st.settings.rulesWhenOff)) {
     if (rule.action === 'direct') return { kind: 'direct', rule, via };
     const server = ruleServer(rule, st.servers, current);
-    if (server) return { kind: 'vpn', server, rule, via };
+    if (server || (vpnOn && !current)) return { kind: 'vpn', server, rule, via };
   }
   if (ru && vpnOn) return { kind: 'direct', rule: null, ru };
   const inactive = rule && !vpnOn && !st.settings.rulesWhenOff ? rule : null;

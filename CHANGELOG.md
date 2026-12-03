@@ -1,5 +1,59 @@
 # Изменения
 
+## 1.4.0: Авто сам выбирает сервер
+
+Расширение обновится из Chrome Web Store само, когда Google проверит версию 1.4.0. Версию 1.3.1 отдельно не выпускали, её изменения вошли в 1.4.0.
+
+В Waysplit появился режим Авто. В нём Waysplit сам выбирает быстрый сервер из избранных. Если избранных нет, он выбирает из всех серверов. Когда сервер пропал, стал медленным или работает с перебоями, Waysplit переходит на лучший из остальных. Без серьёзной причины сервер не меняется. После смены сервера на Главной полчаса видна её причина.
+
+Авто включается переключателем "Автовыбор сервера" справа от большой клавиши питания на Главной. То же делает первая строка "Авто" в выборе сервера. Если выбрать сервер вручную, Авто выключится. При новой установке Авто включён сразу. У тех, кто обновился, выбранный сервер остаётся прежним. Проверки серверов в фоне тратят 1–2 МБ трафика в час.
+
+На экране подписки появилась ссылка "Скопировать адрес". Такой же пункт есть в меню "⋯" подписки на вкладке "Серверы". Адрес нужен, чтобы добавить ту же подписку в приложение на телефоне. В адресе есть ваш личный ключ, не пересылайте его другим людям.
+
+**Компаньон 1.4.0 нужно скачать и поставить самому.** Магазин обновляет только расширение. Пока компаньон старше 1.4.0, на Главной видна строка "Обновите компаньон до 1.4.0" с кнопкой "Скачать". `Установить.cmd` ставит новый компаньон поверх старого. VPN для этого выключать не нужно.
+
+Раньше новая версия Waysplit могла не приходить неделями. Chrome ставит обновление, только когда расширение ничего не делает. Пока работали VPN или правила для сайтов, Waysplit не останавливался. Обновление ждало, пока Chrome закроют полностью. Теперь Waysplit ставит обновление без переустановки:
+
+- Если VPN выключен и правила не работают, Waysplit сразу перезапускается с новой версией.
+- Если VPN или правила работают, на Главной появляется строка с номером новой версии и кнопка "Обновить". Без нажатия VPN не прерывается.
+- По кнопке "Обновить" Waysplit перезапускается за пару секунд, потом VPN, правила и выбранный сервер возвращаются сами. Если в настройках выбрано "Не открывать сайт", в эти секунды сайты не открываются.
+
+Во время перезапуска Chrome сам снимает настройку прокси на несколько миллисекунд. Запрос в этот миг может уйти без VPN. Если это для вас важно, не нажимайте "Обновить". Новая версия встанет при следующем запуске Chrome.
+
+Исправления безопасности:
+
+- Ключ из адреса подписки больше не попадает в тексты ошибок, журнал компаньона и отчёты.
+- Отчёт для отладки прячет адреса и порты серверов, адреса подписок, домены сайтов и имя пользователя Windows.
+- Если VPN включён, а сервера нет, при настройке "Не открывать сайт" сайты больше не открываются без VPN. На Главной написано "Нет сервера", значок красный.
+- Подписка, которая вдруг пришла пустой, больше не удаляет серверы.
+- Ссылки XHTTP из подписки не могут подсунуть ядру Xray файлы и лишние настройки.
+- Идентификатор устройства не уходит на другой адрес, если подписка перенаправляет запрос.
+- Огромные и испорченные подписки не ломают компаньон. Из подписки берётся не больше 199 серверов.
+- Компаньон отвечает только расширению Waysplit.
+- Импорт чужой или испорченной резервной копии не ломает расширение.
+- Защиту WebRTC можно включить и для режима, когда работают только правила. Для этого в настройках есть галочка "И когда работают только правила". Изначально она выключена.
+- Если прокси задан политикой компьютера, окно пишет об этом.
+
+Новые ядра: sing-box 1.14.7 и Xray 26.11.9. Компаньон собран Go 1.27.4.
+
+На экране нового окна стали читаться буквы д и й.
+
+**Тем, у кого сейчас 1.3.0.** Удалять расширение не нужно: при удалении пропадают серверы и правила. Выключите VPN и полностью закройте Chrome. Для этого в меню Chrome выберите пункт "Выход". При следующем запуске Chrome поставит новую версию сам. После этого скачайте и поставьте компаньон 1.4.0 по кнопке "Скачать" на Главной.
+
+### In English
+
+Version 1.4.0 adds Auto mode. Waysplit picks a fast server from your favorites. If you have no favorites, it picks from all servers. If the server disappears, gets slow or keeps dropping connections, Waysplit switches to the best of the others. It does not change servers without a good reason. After a switch, Home shows the reason for half an hour. Turn Auto on with the "Auto-pick server" switch to the right of the big power key on Home. The first line "Auto" in the server picker does the same. Picking a server by hand turns Auto off. New installs start with Auto on, and after an update your chosen server stays. Background server checks use 1–2 MB of traffic per hour. A subscription now has a "Copy URL" link on its screen and in its "⋯" menu on the Servers tab. Use it to add the subscription to a phone app. The URL contains your personal key, so do not share it.
+
+The store updates only the extension, so download and install companion 1.4.0 yourself. Until you do, Home shows "Update the companion to 1.4.0" with a "Download" button. `Install.cmd` puts the new companion over the old one, and you do not need to turn off the VPN.
+
+Version 1.4.0 also includes the changes planned for 1.3.1, which was not released on its own. Waysplit now installs updates without reinstalling. If the VPN is off and rules are not working, it restarts with the new version right away. Otherwise Home shows the new version number and an "Update" button. After you click it, the VPN pauses for a few seconds and comes back with your rules and server. With "Don’t open the site", sites do not open during these seconds. Chrome itself drops the proxy setting for a few milliseconds, and a request may go without the VPN at that moment. If that matters to you, do not click "Update". The new version installs on the next Chrome start.
+
+Security fixes keep the subscription key out of errors, the companion log and reports. The debug report hides server addresses and ports, subscription URLs, site domains and the Windows user name. With "Don’t open the site", sites no longer go without the VPN when the VPN is on but there is no server. Home then shows "No server" and the icon turns red. An empty subscription no longer deletes servers. XHTTP links from a subscription cannot pass files or extra settings to Xray. The device ID does not follow subscription redirects to another address. Huge or malformed subscriptions do not break the companion, and at most 199 servers are taken from one subscription. The companion answers only the Waysplit extension. A foreign or broken backup cannot break the extension. WebRTC protection can now work when only rules are on: check "Also when only rules work" in Settings. It is off by default. When the proxy is set by computer policy, the popup now says that. New cores: sing-box 1.14.7 and Xray 26.11.9. The companion is built with Go 1.27.4.
+
+The Cyrillic letters д and й are now readable on the screen of the new popup design.
+
+If you have 1.3.0, do not remove the extension: removing it deletes your servers and rules. Turn off the VPN and fully close Chrome by choosing "Exit" in the Chrome menu. Chrome installs the new version on the next start. Then install companion 1.4.0 with the "Download" button on Home.
+
 ## 1.3.0: новое оформление окна
 
 Расширение обновится из Chrome Web Store само, когда Google проверит версию 1.3.0. Компаньон 1.3.0 отличается от 1.2.1 только номером версии. Обновлять его не нужно.

@@ -6,9 +6,12 @@
 package links
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -59,7 +62,7 @@ type Server struct {
 	Mode        string `json:"-"` // xhttp: auto | packet-up | stream-up | stream-one
 	Extra       string `json:"-"` // xhttp: JSON с дополнительными настройками (из ссылки, уже раскодирован)
 
-	Ignored []string `json:"-"` // параметры, которые разбор не знает
+	Ignored []string `json:"-"` // параметры, которые разбор не знает (ParseText пишет их в журнал)
 	Line    int      `json:"-"` // номер строки в тексте, откуда взят сервер
 }
 
@@ -164,12 +167,9 @@ func Parse(line string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	hostlog.AddSecret(s.UUID)
-	hostlog.AddSecret(s.Password)
-	hostlog.AddSecret(s.ObfsPassword)
-	if len(s.Ignored) > 0 {
-		hostlog.Printf("%s: неизвестные параметры пропущены: %s", hostlog.MaskLink(link), strings.Join(s.Ignored, ", "))
-	}
+	hostlog.AddServerSecret(s.UUID)
+	hostlog.AddServerSecret(s.Password)
+	hostlog.AddServerSecret(s.ObfsPassword)
 	return s, nil
 }
 
@@ -186,16 +186,40 @@ type LineError struct {
 	Reason string         `json:"reason"`           // понятная причина по-русски
 	Msg    string         `json:"msg,omitempty"`    // она же — код фразы (пакет msg)
 	Params map[string]any `json:"params,omitempty"` // и значения вставок
+	// Count — за итоговой записью («и ещё 49900, подробностей нет», «принимает не больше 199 серверов»)
+	// стоит столько пропущенных строк; 0 — обычная запись, одна строка. По нему окно считает,
+	// сколько пропущено, иначе число в окне — число записей, а не строк.
+	Count int `json:"count,omitempty"`
 }
 
-// NewLineError — строка не стала сервером: причина из ошибки (текст и фраза).
+// NewLineError — строка не стала сервером: причина из ошибки (текст и фраза). Строка, причина
+// и строки во вставках — без управляющих символов и знаков направления текста (hostlog.CleanName):
+// их пишет провайдер, а запись идёт в окно.
 func NewLineError(line int, text string, err error) LineError {
-	le := LineError{Line: line, Text: text, Reason: err.Error()}
-	if t, ok := msg.Of(err); ok && t.Ru() == le.Reason {
-		le.Msg, le.Params = t.ID, t.Params
+	le := LineError{Line: line, Text: hostlog.CleanName(text), Reason: clipField(hostlog.CleanName(err.Error()))}
+	if t, ok := msg.Of(err); ok && t.Ru() == err.Error() {
+		t = t.Map(func(s string) string { return clipField(hostlog.CleanName(s)) })
+		le.Reason, le.Msg, le.Params = clipField(t.Ru()), t.ID, t.Params
 	}
 	return le
 }
+
+// maxErrorField — предел длины причины и вставок в записи об ошибке. Значение из ссылки (порт, адрес)
+// бывает любой длины; сотня таких строк вывела бы ответ компаньона за 1 МБ, и расширение получило бы
+// RESULT_TOO_BIG вместо причин.
+const maxErrorField = 200
+
+func clipField(s string) string {
+	if r := []rune(s); len(r) > maxErrorField {
+		return string(r[:maxErrorField]) + "…"
+	}
+	return s
+}
+
+// MaxServers — больше серверов компаньон расширению не отдаёт (parse_links, fetch_subscription):
+// у расширения столько локальных портов (PORT_RANGE в extension/lib/storage.js), лишние серверы
+// оно всё равно пропустило бы. Числа сверяет tests/limits.test.js.
+const MaxServers = 199
 
 // TextResult — итог разбора нескольких строк.
 type TextResult struct {
@@ -209,6 +233,8 @@ type TextResult struct {
 func ParseText(text string) *TextResult {
 	res := &TextResult{Servers: []*Server{}, Errors: []LineError{}}
 	seen := map[string]int{}
+	unknown, withUnknown := map[string]int{}, 0 // имя неизвестного параметра → в скольких ссылках
+	defer func() { logUnknown(withUnknown, unknown) }()
 	for i, line := range strings.Split(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(text), "\n") {
 		line = cleanLine(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
@@ -229,6 +255,12 @@ func ParseText(text string) *TextResult {
 			res.Errors = append(res.Errors, NewLineError(i+1, Preview(line), err))
 			continue
 		}
+		if len(s.Ignored) > 0 {
+			withUnknown++
+			for _, k := range s.Ignored {
+				unknown[k]++
+			}
+		}
 		if first, dup := seen[s.Key()]; dup {
 			res.Errors = append(res.Errors, NewLineError(i+1, Preview(line), msg.E("duplicate_line", "line", first)))
 			continue
@@ -240,7 +272,40 @@ func ParseText(text string) *TextResult {
 	return res
 }
 
-// Preview — строка для сообщений об ошибке: без секретов и не длиннее 120 символов.
+// logUnknown — одна строка журнала на разбор о неизвестных параметрах ссылок: в скольких ссылках
+// они были, имена (самые частые, не больше 20) и в скольких ссылках каждое. Значения не пишутся.
+// Строка на каждую ссылку в большой подписке вытеснила бы из журнала всё прежнее.
+func logUnknown(n int, names map[string]int) {
+	if n == 0 {
+		return
+	}
+	keys := make([]string, 0, len(names))
+	for k := range names {
+		keys = append(keys, k)
+	}
+	slices.SortFunc(keys, func(a, b string) int {
+		if c := cmp.Compare(names[b], names[a]); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	var parts []string
+	for i, k := range keys {
+		if i == 20 {
+			parts = append(parts, fmt.Sprintf("и ещё %d", len(keys)-i))
+			break
+		}
+		name := k
+		if r := []rune(name); len(r) > 40 {
+			name = string(r[:40]) + "…"
+		}
+		parts = append(parts, fmt.Sprintf("%s (%d)", name, names[k]))
+	}
+	hostlog.Printf("неизвестные параметры пропущены в %d ссылках: %s", n, strings.Join(parts, ", "))
+}
+
+// Preview — строка для сообщений об ошибке: без секретов, управляющих символов и знаков
+// направления текста, не длиннее 120 символов.
 func Preview(line string) string {
 	line = cleanLine(line)
 	if strings.Contains(line, "://") {
@@ -252,6 +317,7 @@ func Preview(line string) string {
 	} else {
 		line = hostlog.Mask(line)
 	}
+	line = hostlog.CleanName(line)
 	if r := []rune(line); len(r) > 120 {
 		line = string(r[:117]) + "…"
 	}

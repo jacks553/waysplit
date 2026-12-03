@@ -19,7 +19,9 @@ export function normalizeDomain(input) {
     return { error: t('domain.bad') };
   }
   host = host.replace(/\.$/, '');
-  if (host.startsWith('www.') && host.length > 4) host = host.slice(4);
+  // «www.» срезается, только если после него остаются две метки и больше: «www.com» — сайт,
+  // а не вся зона «com».
+  if (host.startsWith('www.') && host.indexOf('.', 4) > 4) host = host.slice(4);
   if (host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host)) return { error: t('domain.ip') };
   if (!host || host.length > 253) return { error: t('domain.bad') };
   for (const label of host.split('.')) {

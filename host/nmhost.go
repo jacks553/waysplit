@@ -26,9 +26,15 @@ import (
 	"waysplit/host/internal/xray"
 )
 
-func runNativeMessaging(origin string) {
+func runNativeMessaging(origin string) error {
 	hostlog.Open(singbox.DataDir())
 	defer hostlog.Close()
+	// Chrome пускает к компаньону только расширения из allowed_origins. Компаньон сверяет и сам:
+	// его могут запустить и не из Chrome, с чужим ID.
+	if !allowedOrigin(origin) {
+		hostlog.Printf("запуск из Chrome отклонён: расширение %s не в списке разрешённых", origin)
+		return errors.New("расширение не в списке разрешённых")
+	}
 	hostlog.Printf("запуск из Chrome (%s), версия %s, PID %d", origin, version, os.Getpid())
 	if migrationNote != "" {
 		hostlog.Printf("%s", migrationNote)
@@ -48,6 +54,7 @@ func runNativeMessaging(origin string) {
 	}
 	h.close()
 	hostlog.Printf("Chrome закрыл соединение, компаньон завершается")
+	return nil
 }
 
 type nmHost struct {
@@ -176,17 +183,44 @@ func parseLinks(req *nm.Request) (*parseResult, error) {
 	return describe(links.ParseText(p.Text)), nil
 }
 
+// maxErrors — пропущенных строк в ответе не больше этого, дальше одна итоговая запись: иначе на
+// мусорном ответе сервера подписки ответ компаньона больше 1 МБ и Chrome его не примет (RESULT_TOO_BIG).
+// За итоговой записью стоят остальные строки (LineError.Count): окно покажет, сколько пропущено всего.
+const maxErrors = 100
+
+// maxLinkKB — ссылка сервера длиннее стольких КБ не добавляется: обычная ссылка — сотни байт,
+// у XHTTP с большим extra — несколько КБ.
+const maxLinkKB = 16
+
+// maxReplyBytes — серверы и пропущенные строки в ответе parse_links и fetch_subscription вместе
+// не больше этого. Серверы сверх него не отдаются, за них одна итоговая запись: иначе nm.Serve
+// заменил бы весь ответ ошибкой RESULT_TOO_BIG (предел Chrome nm.MaxOut — 1 МБ) и человек не
+// получил бы ни одного сервера. Остаток до 1 МБ — на итоговые записи и остальные поля ответа
+// (название подписки, сообщение провайдера).
+const maxReplyBytes = 900 << 10
+
 // describe — разобранные строки → серверы для расширения (с ядром, которым каждый запустится);
-// то, что не запустит ни sing-box, ни Xray, — в пропущенные с причиной.
+// то, что не запустит ни sing-box, ни Xray, — в пропущенные с причиной. Серверов не больше
+// links.MaxServers (первые по порядку) и не больше, чем помещается в maxReplyBytes; пропущенных —
+// не больше maxErrors.
 func describe(res *links.TextResult) *parseResult {
 	out := &parseResult{Servers: []serverInfo{}, Errors: res.Errors, Subscriptions: res.Subscriptions}
 	if out.Errors == nil {
 		out.Errors = []links.LineError{}
 	}
+	extra := 0 // серверов сверх links.MaxServers
 	for _, s := range res.Servers {
+		if len(out.Servers) == links.MaxServers {
+			extra++
+			continue
+		}
+		if len(s.Link) > maxLinkKB<<10 {
+			out.Errors = append(out.Errors, links.NewLineError(s.Line, links.Preview(s.Link), msg.E("link_too_long", "kb", maxLinkKB)))
+			continue
+		}
 		core, warns, err := xray.Pick(s)
 		if err != nil {
-			out.Errors = append(out.Errors, links.LineError{Line: s.Line, Text: links.Preview(s.Link), Reason: err.Error()})
+			out.Errors = append(out.Errors, links.NewLineError(s.Line, links.Preview(s.Link), err))
 			continue
 		}
 		out.Servers = append(out.Servers, serverInfo{
@@ -195,7 +229,37 @@ func describe(res *links.TextResult) *parseResult {
 		})
 	}
 	sort.SliceStable(out.Errors, func(i, j int) bool { return out.Errors[i].Line < out.Errors[j].Line })
+	if n := len(out.Errors); n > maxErrors {
+		more := links.NewLineError(0, "", msg.E("skipped_more", "more", n-maxErrors))
+		more.Count = n - maxErrors
+		out.Errors = append(out.Errors[:maxErrors], more)
+	}
+	// Серверы — по порядку, пока ответ помещается в maxReplyBytes.
+	size := jsonSize(out.Errors) + jsonSize(out.Subscriptions)
+	for i, s := range out.Servers {
+		if size += jsonSize(s) + 1; size > maxReplyBytes {
+			left := len(out.Servers) - i
+			hostlog.Printf("ответ больше %d КБ: ещё %d серверов не отданы расширению", maxReplyBytes>>10, left)
+			out.Servers = out.Servers[:i]
+			room := links.NewLineError(0, "", msg.E("servers_no_room", "more", left))
+			room.Count = left
+			out.Errors = append(out.Errors, room)
+			break
+		}
+	}
+	if extra > 0 {
+		hostlog.Printf("серверов больше %d: ещё %d не отданы расширению", links.MaxServers, extra)
+		over := links.NewLineError(0, "", msg.E("too_many_servers", "max", links.MaxServers))
+		over.Count = extra
+		out.Errors = append(out.Errors, over)
+	}
 	return out
+}
+
+// jsonSize — сколько байт займёт v в ответе.
+func jsonSize(v any) int {
+	data, _ := json.Marshal(v)
+	return len(data)
 }
 
 // ping меряет серверы через их локальные порты (ядро должно работать).
@@ -208,6 +272,7 @@ func (h *nmHost) ping(ctx context.Context, req *nm.Request) (any, error) {
 	if err := json.Unmarshal(req.Raw, &p); err != nil {
 		return nil, nm.Phrased("BAD_REQUEST", msg.New("bad_request_ping"))
 	}
+	p.ServerIDs = uniqueIDs(p.ServerIDs)
 	if p.URL == "" {
 		p.URL = singbox.PingURL
 	}
@@ -239,6 +304,20 @@ func (h *nmHost) ping(ctx context.Context, req *nm.Request) (any, error) {
 	return map[string]any{"results": results}, nil
 }
 
+// uniqueIDs — id без повторов, в порядке первого появления: сервер меряется один раз, сколько бы
+// раз его ни прислали (расширение сопоставляет ответы по id).
+func uniqueIDs(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	out := ids[:0:0]
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // subscriptionResult — ответ fetch_subscription.
 type subscriptionResult struct {
 	*parseResult
@@ -267,7 +346,8 @@ func (h *nmHost) fetchSubscription(ctx context.Context, req *nm.Request) (*subsc
 	sub, used, err := fetchSub(ctx, p.URL, p.UserAgent, nil, p.Device)
 	via := false
 	var known *nm.Error
-	if err != nil && !errors.As(err, &known) && p.ProxyServerID != "" {
+	// Перенаправление на локальный адрес — отказ, а не сбой сети: через VPN не повторяем.
+	if err != nil && !errors.As(err, &known) && !errors.Is(err, links.ErrRedirectLocal) && p.ProxyServerID != "" {
 		if port := h.runningPort(p.ProxyServerID); port > 0 {
 			hostlog.Printf("подписка напрямую не скачалась (%v), пробую через VPN", err)
 			proxy := &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(port)}
@@ -282,7 +362,15 @@ func (h *nmHost) fetchSubscription(ctx context.Context, req *nm.Request) (*subsc
 		}
 		return nil, nm.Wrap("SUBSCRIPTION_FAILED", err)
 	}
-	return &subscriptionResult{parseResult: describe(sub.TextResult), Info: sub.Info, Title: sub.Title,
+	out := describe(sub.TextResult)
+	if len(out.Servers) == 0 {
+		// Ни одного сервера: это не подписка, а чужой ответ (страница, служба в локальной сети).
+		// Его строки в окно не отдаём, причины остаются.
+		for i := range out.Errors {
+			out.Errors[i].Text = ""
+		}
+	}
+	return &subscriptionResult{parseResult: out, Info: sub.Info, Title: sub.Title,
 		UpdateIntervalHours: sub.UpdateIntervalHours, ViaVPN: via, DeviceUsed: used, Announce: sub.Announce, Format: sub.Format}, nil
 }
 
@@ -310,6 +398,7 @@ func (h *nmHost) subInfo(ctx context.Context, req *nm.Request) (any, error) {
 		o.Device = dev
 	}
 	results := subinfo.Run(ctx, p.URL, o)
+	// Перенаправление на локальный адрес — отказ, а не сбой сети: через VPN не повторяем (noAnswer).
 	if noAnswer(results) && p.ProxyServerID != "" {
 		if port := h.runningPort(p.ProxyServerID); port > 0 {
 			o.Proxy = &url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(port)}
@@ -320,10 +409,11 @@ func (h *nmHost) subInfo(ctx context.Context, req *nm.Request) (any, error) {
 	return map[string]any{"report": subinfo.Report(results, o), "results": results, "device": o.Device != nil, "viaVpn": o.Proxy != nil}, nil
 }
 
-// noAnswer — ни один способ не получил ответа сервера (сеть, DNS, блокировка).
+// noAnswer — ни один способ не получил ответа сервера (сеть, DNS, блокировка). Перенаправление
+// на локальный адрес — тоже ответ: сервер подписки ответил, но туда компаньон не ходит.
 func noAnswer(results []subinfo.Result) bool {
 	for _, r := range results {
-		if r.Status != 0 {
+		if r.Status != 0 || r.RedirectLocal {
 			return false
 		}
 	}

@@ -56,7 +56,7 @@
 <li>Compare the <code>Hash</code> line with the fingerprint on the release page. Check all 64 characters. Upper and lower case do not matter. If they differ, do not run the program and download the archive again from the release page.</li>
 </ol>
 <p>The extension archive for a manual install is checked the same way. Put <code>Waysplit-extension.zip</code> into the command.</p>
-<h2 id="manual">Manual install (fallback)</h2>
+<h2 id="manual">Manual install</h2>
 <p>If the Chrome Web Store is not available to you, you can install Waysplit by hand from the GitHub release. It is the same version as in the store. The companion is the same too. Install it first, as in step 1 of <a href="#install">How to install</a>.</p>
 <ol>
 <li>Download the extension archive <a href="https://github.com/jacks553/waysplit/releases/latest/download/Waysplit-extension.zip">Waysplit-extension.zip</a> from the <a href="https://github.com/jacks553/waysplit/releases/latest">release page</a>.</li>
@@ -78,7 +78,13 @@
 <p>You do not need to reinstall the companion, it works with both versions. The link between a subscription and the device stays too, because the companion keeps the device ID.</p>
 <h2 id="update">Updating</h2>
 <p>Chrome updates the store extension automatically. The section <a href="#manual">Manual install</a> explains how to update a manual copy. Better still, <a href="#switch">switch to the store version</a>.</p>
-<p>To update the companion, download the new archive and run <code>Install.cmd</code> again. If the extension needs a newer companion, it says "The companion is outdated" and gives a download link. Servers, rules and settings are stored in Chrome and survive an update.</p>
+<p>While the VPN or site rules are working, Chrome cannot install a new version on its own. Home in the popup then shows a line with the new version number and an "Update" button. Click it, and Waysplit restarts and the popup closes. If the settings say "Don't open the site", sites do not open for a few seconds. If they say "Open without VPN", sites go without the VPN during that time. Then the VPN, rules and the chosen server come back on their own. If the VPN is off and rules are not working, Waysplit installs the update right away.</p>
+<p>When you click "Update", Chrome drops the proxy setting for a few milliseconds. A request made at that moment may go without the VPN. If this matters to you, do not click "Update": the new version installs itself the next time Chrome starts.</p>
+<p>Version 1.3.0 has no such button. To move from it to a newer version, turn off the VPN and fully close Chrome by choosing "Exit" in the Chrome menu. Do not remove the extension: removing it deletes your servers and rules.</p>
+<h3 id="companion-update">How to update the companion</h3>
+<p>The Chrome Web Store updates only the extension, so you update the companion yourself. When an important new companion version comes out, the "Home" tab shows the line "Update the companion" with a "Download" button. The button opens the release page on GitHub.</p>
+<p>Download <code>Waysplit-companion.zip</code> there, unpack it and run <code>Install.cmd</code>. You do not need to turn the VPN off. The installer puts the new files in place, stops the old companion, and Chrome connects to the new one by itself. Servers, rules and settings are stored in Chrome and survive an update. If the installer says it could not write a file, close Chrome and run the installer again.</p>
+<p>If the companion is very old, the extension says "The companion is outdated" and gives a download link. You update it the same way.</p>
 <h2 id="uninstall">Uninstalling</h2>
 <ol>
 <li>Remove the extension. Right-click the Waysplit icon and choose "Remove from Chrome". Servers, subscriptions and rules are removed with it. If you may need them later, save a backup first. To do that, open the "Settings" tab and click "Save backup" in the "Backup" section.</li>
@@ -114,7 +120,7 @@
 <li>red: an error. The Waysplit popup shows what happened.</li>
 </ul>
 <h3 id="problems">If something goes wrong</h3>
-<p>In the new design the screen shows a short name of the problem in large letters, for example "No companion" or "Port in use". The line below gives the reason. The table lists the reasons.</p>
+<p>In the new design the screen shows a short name of the problem in large letters, for example "No companion" or "Port in use". The line below gives the reason. The table covers them.</p>
 <table>
 <thead><tr><th>What you see</th><th>What to do</th></tr></thead>
 <tbody>
@@ -125,10 +131,11 @@
 <tr><td>The installer says "the archive was not fully extracted or is damaged"</td><td>Download the archive again and check its SHA-256. Extract the whole archive with "Extract All". Do not run <code>Install.cmd</code> right from inside the archive.</td></tr>
 <tr><td>"Port 27105 is in use by another program"</td><td>Close the program that took the port. It may be another VPN client, for example. Or change the field "Local server ports, starting from" on the "Settings" tab, for example to 28101.</td></tr>
 <tr><td>"No response" or "Server is not responding"</td><td>Choose another server or click "Fastest" on the "Servers" tab. With Hysteria2 a common cause is that the network blocks UDP.</td></tr>
+<tr><td>"The Chrome proxy is set by a computer policy"</td><td>Such a proxy is set by the computer administrator or by a program, and extensions cannot change it. Look at the policies on the <code>chrome://policy</code> page. If the computer is yours, remove the program that set them, or ask the administrator.</td></tr>
 <tr><td>"Another extension is controlling the proxy"</td><td>On the <code>chrome://extensions</code> page, turn off the other VPN or proxy extension. Only one extension can control the Chrome proxy.</td></tr>
 <tr><td>The VPN is off, but sites see the VPN IP</td><td>The site may have a "through VPN" rule, then the icon is yellow. Or Windows has the system proxy of another VPN client turned on. Turn it off.</td></tr>
 <tr><td>A message that the subscription URL is unencrypted</td><td>The provider requires a device ID, and it is not sent over <code>http://</code>. Ask your provider for an <code>https://</code> URL.</td></tr>
-<tr><td>Nothing helps</td><td>Open the "Settings" tab, then "Diagnostics", and click "Copy debug report". Attach the report to your question in <a href="https://github.com/jacks553/waysplit/issues">Issues</a>. The report has no server links, UUIDs, passwords or subscription URLs.</td></tr>
+<tr><td>Nothing helps</td><td>Open the "Settings" tab, then "Diagnostics", and click "Copy debug report". Attach the report to your question in <a href="https://github.com/jacks553/waysplit/issues">Issues</a>. The report hides server links, UUIDs, passwords, server addresses and ports, subscription addresses, site domains and the Windows user name. Server and subscription names, settings, versions and logs remain. Look through the report before you send it.</td></tr>
 </tbody>
 </table>
 </main>

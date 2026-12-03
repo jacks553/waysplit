@@ -3,6 +3,8 @@ package subinfo
 import (
 	"fmt"
 	"strings"
+
+	"waysplit/host/internal/links"
 )
 
 // Report — отчёт по-русски для человека: по каждому способу ответ, формат, серверы и заголовки,
@@ -133,6 +135,9 @@ func writeBody(w func(string, ...any), b *Body) {
 	}
 	if b.Servers > 0 {
 		w("Серверов: %d, из них Waysplit запустит: %d\n", b.Servers, b.Usable)
+		if b.Usable > links.MaxServers {
+			w("Waysplit принимает не больше %d серверов: остальные не будут добавлены\n", links.MaxServers)
+		}
 		for _, k := range b.Kinds {
 			w("  %s — %d", k.Name, k.Count)
 			switch {
@@ -143,7 +148,7 @@ func writeBody(w func(string, ...any), b *Body) {
 			}
 			w("\n")
 		}
-	} else if b.Format != "empty" && b.Format != "html" {
+	} else if b.Format != "empty" && b.Format != "html" && !strings.HasSuffix(b.Format, "-too-big") {
 		w("Серверов: 0\n")
 	}
 	if len(b.Stubs) > 0 {

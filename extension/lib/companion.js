@@ -22,6 +22,19 @@ export const ISSUES_URL = `${REPO_URL}/issues`;
 // MIN_HOST_VERSION — самый старый компаньон, с которым работает это расширение.
 export const MIN_HOST_VERSION = '1.0.0';
 
+// RECOMMENDED_HOST_VERSION — компаньон, который советует это расширение. Старше MIN_HOST_VERSION, но
+// младше этой — расширение работает, а на Главной строка «Обновите компаньон» (STYLE.md, пункт 25):
+// магазин обновляет только расширение, исправления в компаньоне и новые ядра человек ставит сам.
+// В 1.4.0 — исправления по аудиту безопасности.
+export const RECOMMENDED_HOST_VERSION = '1.4.0';
+
+// hostUpdateShown — показать строку «Обновите компаньон»: версия известна, компаньон не настолько
+// старый, чтобы расширение с ним не работало, но младше советуемого. Если ждёт обновление самого
+// расширения, видна только его строка (пункт 24): о компаньоне — после перезапуска.
+export function hostUpdateShown(hostVersion, extensionUpdate = '') {
+  return !!hostVersion && !extensionUpdate && !olderThan(hostVersion, MIN_HOST_VERSION) && olderThan(hostVersion, RECOMMENDED_HOST_VERSION);
+}
+
 // PHRASES_HOST_VERSION — с этой версии компаньон присылает свои сообщения фразами с кодом
 // (lib/hostmsg.js), и окно показывает их на своём языке; у компаньонов старее они только по-русски.
 export const PHRASES_HOST_VERSION = '1.2.0';

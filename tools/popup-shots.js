@@ -6,7 +6,7 @@
 // страница. Рядом — index.html: все кадры на одной странице, светлая и тёмная тема рядом.
 // Данные вымышленные, компаньон — подделка (tools/shots-lib.js); ошибка в странице останавливает съёмку.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { prepareExtension, root, seed, startChrome } from './shots-lib.js';
@@ -15,6 +15,8 @@ const args = process.argv.slice(2);
 const lang = args.find((a) => a.startsWith('--lang='))?.slice(7) || 'ru';
 const outDir = resolve(args.find((a) => !a.startsWith('--')) || join(root, 'dist', lang === 'ru' ? 'popup-shots' : `popup-shots-${lang}`));
 const work = mkdtempSync(join(tmpdir(), 'waysplit-popup-shots-'));
+// NEXT_VERSION — «новая версия в магазине» для кадра со строкой об обновлении: следующая после этой.
+const NEXT_VERSION = JSON.parse(readFileSync(join(root, 'extension', 'manifest.json'), 'utf8')).version.replace(/(\d+)$/, (n) => String(Number(n) + 1));
 
 async function main() {
   const ext = await prepareExtension(work, null, lang);
@@ -35,6 +37,7 @@ async function main() {
     await msg({ type: 'addRules', domains: ['youtube.com'], action: 'proxy' });
 
     const pop = await chrome.page(400, 600);
+    const pop580 = await chrome.page(400, 580, [1280, 720]); // экран 1280×720 — окно 580 (popup.css): переключатель «Авто» и вкладки на месте
     const full = await chrome.page(1100, 720);
     // Подмены для кадров — из localStorage (общий для страниц расширения, задаётся перед кадром):
     //   shot-site — адрес открытой вкладки браузера «как будто»;
@@ -52,6 +55,8 @@ async function main() {
       chrome.runtime.sendMessage = async (msg, ...rest) => {
         if (msg?.type === 'tabDomains' && get('shot-td')) return { ok: true, result: JSON.parse(get('shot-td')) };
         if (msg?.type === 'checkSubscription') return { ok: true, result: { report: get('shot-report'), device: false, viaVpn: false } };
+        // «Обновить»: настоящий фон перезапустил бы расширение и закрыл окно — для кадра ответа нет.
+        if (msg?.type === 'applyUpdate') return new Promise(() => {});
         if (msg?.type === 'hello' && get('shot-host') === 'none') {
           await new Promise((r) => setTimeout(r, 300)); // язык страницы к этому времени уже выбран
           const { t } = await import(chrome.runtime.getURL('lib/i18n.js'));
@@ -59,6 +64,22 @@ async function main() {
         }
         return real(msg, ...rest);
       };
+      // shot-auto — состояние Авто для окна (JSON: { auto, autoNote }): «выбираю…», «ищет другой», «ни один
+      // сервер не ответил» и сообщение о смене длятся секунды — для кадра окно видит их в storage.session.status.
+      if (get('shot-auto') && location.pathname.endsWith('/popup/popup.html')) {
+        const patch = JSON.parse(get('shot-auto'));
+        if (patch.autoNote) patch.autoNote.at = Date.now();
+        const fix = (st) => (st ? { ...st, ...patch } : st);
+        const sessionGet = chrome.storage.session.get.bind(chrome.storage.session);
+        chrome.storage.session.get = async (...a) => {
+          const r = await sessionGet(...a);
+          if (r?.status) r.status = fix(r.status);
+          return r;
+        };
+        const listen = chrome.storage.onChanged.addListener.bind(chrome.storage.onChanged);
+        chrome.storage.onChanged.addListener = (fn) => listen((changes, area) => fn(area === 'session' && changes.status
+          ? { ...changes, status: { ...changes.status, newValue: fix(changes.status.newValue) } } : changes, area));
+      }
       if (get('shot-perm')) {
         chrome.permissions.contains = async () => get('shot-perm') === 'yes';
         chrome.permissions.request = () => (get('shot-perm') === 'ask' ? new Promise(() => {}) : Promise.resolve(false));
@@ -66,6 +87,7 @@ async function main() {
     }`;
     await pop.inject(stubs);
     await full.inject(stubs);
+    await pop580.inject(stubs);
     const REPORT = [
       'Проверка подписки Waysplit · 17.11.2026 21:40',
       'Адрес: https://sub.example.com/***',
@@ -113,6 +135,60 @@ async function main() {
       await shot('01-home-on', 'Главная: VPN включён, «Этот сайт» без правила');
       await shot('43-look-menu', 'Кнопка оформления в шапке: меню открыто — «Вид окна» и «Тема», фокус на выбранном виде',
         `document.getElementById('lookBtn').focus(); document.getElementById('lookBtn').click()`);
+      // Новая версия из магазина ждёт перезапуска (версия 1.3.1): версию пишет фон в storage.session.update.
+      await ctl.eval(`chrome.storage.session.set({ update: ${JSON.stringify(NEXT_VERSION)} })`);
+      // Сайт с правилом: блок «Этот сайт» с кнопками и пояснением правила виден целиком (STYLE.md, пункт 24).
+      await shot('44-update', `Главная: в магазине версия ${NEXT_VERSION} — «Вышла версия», «VPN прервётся на пару секунд» и кнопка «Обновить» (VPN включён: без спроса не перезапускается); у сайта правило`,
+        null, 'https://www.bank.example.net/login');
+      await shot('45-update-restarting', '«Обновить» нажата: «Перезапускаюсь…», кнопка недоступна; окно сейчас закроется само',
+        click('#updateBtn'), 'https://www.bank.example.net/login');
+      await ctl.eval(`chrome.storage.session.set({ update: '' })`);
+      // Режим «Авто» (версия 1.4.0): кандидаты — избранные (Амстердам и Стокгольм), Авто берёт самый быстрый.
+      const autoShot = (v) => ctl.eval(v ? `localStorage.setItem('shot-auto', ${JSON.stringify(JSON.stringify(v))})` : `localStorage.removeItem('shot-auto')`);
+      await msg({ type: 'setAuto', on: true });
+      await new Promise((r) => setTimeout(r, 1500));
+      await shot('46-auto-home', 'Главная: Авто включён — метка «Авто» в верхней строке, сервер и задержка', null, 'https://www.bank.example.net/login');
+      await shot('62-auto-key-on-580', 'Окно 580: переключатель «Авто» справа от клавиши питания — включён', null, 'https://www.bank.example.net/login', pop580);
+      await shot('47-auto-picker', 'Выбор сервера: первая строка «Авто» залита, у сервера, который выбрал Авто, метка «Авто»', click('#serverRow'));
+      await shot('48-auto-servers', '«Серверы»: строка текущего сервера залита, в подписи метка «Авто»', tab('servers'));
+      const { servers: autoServers, currentServerId: autoCur } = await ctl.eval(`chrome.storage.local.get(['servers', 'currentServerId'])`);
+      const curName = autoServers.find((x) => x.id === autoCur)?.name || '';
+      const otherName = autoServers.find((x) => x.id !== autoCur && x.name.includes(lang === 'ru' ? 'Стокгольм' : 'Stockholm'))?.name || autoServers.find((x) => x.id !== autoCur).name;
+      await autoShot({ autoNote: { reason: 'gone', from: otherName, to: curName } });
+      await shot('49-auto-note', 'Главная: Авто сменил сервер — 30 минут сообщение вместо строки «все сайты идут через VPN»', null, 'https://www.bank.example.net/login');
+      await autoShot({ auto: { phase: 'searching', ms: null } });
+      await shot('50-auto-searching', 'Главная: текущий сервер молчит, Авто ищет другой (настройка «Не открывать сайт»)', null, 'https://www.bank.example.net/login');
+      await autoShot({ auto: { phase: 'nobody', ms: null } });
+      await shot('51-auto-nobody', 'Главная: ни один сервер не ответил (сеть компьютера)', null, 'https://www.bank.example.net/login');
+      await autoShot({ auto: { phase: 'choosing', ms: null } });
+      await shot('52-auto-choosing', 'Главная: Авто выбирает сервер при включении — «выбираю…»', null, 'https://www.bank.example.net/login');
+      await autoShot(null);
+      // Выбор сервера вручную при включённом Авто: Авто выключается, внизу — «Авто выключен: сервер выбран вручную».
+      await shot('54-auto-off-toast', 'Выбрали сервер сами при включённом Авто: Авто выключен, сообщение внизу',
+        `document.getElementById('serverRow').click(); await new Promise((r) => setTimeout(r, 500));
+        [...document.querySelectorAll('.screens .screen li.srv')].find((li) => li.dataset.id && li.dataset.id !== ${JSON.stringify(autoCur)})?.click()`,
+        'https://www.bank.example.net/login');
+      await msg({ type: 'select', id: autoCur }); // выбор сервера вручную выключает Авто
+      await shot('53-auto-picker-off', 'Выбор сервера: Авто выключен — строка «Авто» с подписью «выбирает самый быстрый из избранных»', click('#serverRow'));
+      // VPN включён, а текущего сервера нет (аудит № 2): при «Не открывать сайт» сайты не открываются,
+      // значок красный. Сервер убирается из хранилища, фон будит команда настройки; потом сервер — обратно.
+      const keepCur = (await ctl.eval(`chrome.storage.local.get('currentServerId')`)).currentServerId;
+      await ctl.eval(`chrome.storage.local.set({ currentServerId: null })`);
+      await msg({ type: 'setSetting', key: 'onFailure', value: 'block' });
+      await new Promise((r) => setTimeout(r, 800));
+      await shot('58-home-no-server', 'Главная: VPN включён, сервера нет, «Не открывать сайт» — ошибка, «Сайты не открываются», значок красный');
+      await msg({ type: 'setSetting', key: 'onFailure', value: 'direct' });
+      await new Promise((r) => setTimeout(r, 800));
+      await shot('61-home-no-server-direct', 'Главная: VPN включён, сервера нет, «Открыть без VPN» — ошибка, «Сайты открываются без VPN»');
+      await msg({ type: 'setSetting', key: 'onFailure', value: 'block' });
+      await msg({ type: 'select', id: keepCur });
+      await new Promise((r) => setTimeout(r, 500));
+      // «Обновите компаньон» (STYLE.md, пункт 25): компаньон 1.3.0 — версия в состоянии фона подменена.
+      // У сайта правило: блок «Этот сайт» с кнопками и пояснением виден целиком в окне 600.
+      await autoShot({ hostVersion: '1.3.0' });
+      await shot('60-home-host-update', 'Главная: компаньон 1.3.0 — «Обновите компаньон до 1.4.0», «Скачать»; у сайта правило «без VPN»', null, 'https://www.bank.example.net/login');
+      await autoShot(null);
+      await shot('63-auto-key-off-580', 'Окно 580: переключатель «Авто» выключен', null, 'https://www.bank.example.net/login', pop580);
       await shot('02-home-on-rule', 'Главная: VPN включён, у сайта правило «без VPN»', null, 'https://www.bank.example.net/login');
       await shot('03-home-on-video', 'Главная: правило для сайта, выбор домена (поддомен или весь сайт)', null, 'https://video.example.com/watch');
       await msg({ type: 'toggle', enabled: false });
@@ -127,6 +203,8 @@ async function main() {
       await shot('08-picker-site', 'Выбор сервера для сайта: прокручен к выбранному и подсвечен', click('#siteServer'), 'https://news.example.org/today');
       await shot('09-servers', 'Вкладка «Серверы»: подписка и свои серверы', tab('servers'));
       await shot('10-servers-menu', 'Вкладка «Серверы»: меню ⋯ у сервера', `${tab('servers')}; ${pause}; document.querySelectorAll('#srvGroups .srv .more')[1].click()`);
+      await shot('55-sub-menu', '«Серверы»: меню подписки, «Скопировать адрес» — после «Переименовать»',
+        `${tab('servers')}; ${pause}; document.querySelector('#srvGroups .sub-head [data-action="subMore"]').click()`);
       await shot('11-subscription', 'Сведения о подписке', `${tab('servers')}; ${pause}; ${click('#srvGroups .sub-open')}`);
       await shot('40-subscription-report', 'Сведения о подписке: внизу — проверка подписки и её отчёт',
         `${tab('servers')}; ${pause}; ${click('#srvGroups .sub-open')}; ${pause}; ${click('#subCheckRun')}; await new Promise((r) => setTimeout(r, 900)); document.querySelector('.sub-screen .screen-scroll').scrollTop = 99999`);
@@ -139,6 +217,15 @@ async function main() {
       await shot('42-settings-design', 'Вкладка «Настройки»: выбор оформления — первым в разделе с темой и языком', `${tab('settings')}; ${pause}; document.getElementById('design').scrollIntoView({ block: 'center' }); document.getElementById('design').focus()`);
       await shot('17-settings-bottom', 'Вкладка «Настройки»: внизу — диагностика, помощь, версии', `${tab('settings')}; ${pause}; document.querySelector('#panel-settings .panel-scroll').scrollTop = 99999`);
       await shot('18-diag', 'Диагностика', `${tab('settings')}; ${click('#openDiag')}; await new Promise((r) => setTimeout(r, 400))`);
+      // Подписи, которые изменились в 1.4.0 после аудита и лежат ниже края кадров 16 и 18.
+      await shot('56-settings-webrtc', 'Настройки: «Защита WebRTC» — и при правилах «через VPN», звонки на сайтах без VPN', `${tab('settings')}; ${pause}; document.getElementById('webrtcProtection').closest('label').scrollIntoView({ block: 'center' })`);
+      // Вложенный флажок недоступен, пока «Защита WebRTC» выключена; его галочка сохраняется (STYLE.md).
+      await msg({ type: 'setSetting', key: 'webrtcRules', value: true });
+      await msg({ type: 'setSetting', key: 'webrtcProtection', value: false });
+      await shot('59-settings-webrtc-off', 'Настройки: «Защита WebRTC» выключена — «И когда работают только правила» недоступна, галочка сохранена', `${tab('settings')}; ${pause}; document.getElementById('webrtcProtection').closest('label').scrollIntoView({ block: 'center' })`);
+      await msg({ type: 'setSetting', key: 'webrtcProtection', value: true });
+      await msg({ type: 'setSetting', key: 'webrtcRules', value: false });
+      await shot('57-diag-report', 'Диагностика внизу: «Скопировать отчёт для отладки» и что в отчёте скрыто', `${tab('settings')}; ${click('#openDiag')}; await new Promise((r) => setTimeout(r, 400)); document.getElementById('copyNote').scrollIntoView({ block: 'end' })`);
       await shot('19-full', '«Развернуть»: тот же интерфейс на всю вкладку', null, 'https://shop.example.org/catalog', full, `${base}/popup/popup.html?full&site=shop.example.org&tabId=4242#servers`);
 
       // «Домены сайта»: строка правила «+N доменов сайта», меню «⋯», экран со списком, подсказка

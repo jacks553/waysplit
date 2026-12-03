@@ -9,12 +9,13 @@
 
 import { freePort, newId } from './storage.js';
 import { t } from './i18n.js';
-import { hostText } from './hostmsg.js';
+import { hostSkipped } from './hostmsg.js';
+import { cleanName, urlHost } from './format.js';
 
 // mergeSubscription — итог fetch_subscription → { patch для хранилища, report }.
 // report: added, kept, removed, skipped [{ text, reason }], rulesMoved.
 export function mergeSubscription(st, subId, res, now) {
-  const report = { added: 0, kept: 0, removed: 0, skipped: (res.errors || []).map((e) => ({ text: e.text, reason: hostText(e, e.reason) })), rulesMoved: 0 };
+  const report = { added: 0, kept: 0, removed: 0, skipped: (res.errors || []).map(hostSkipped), rulesMoved: 0 };
   const fresh = new Map(res.servers.map((s) => [s.key, s]));
   const otherKeys = new Set(st.servers.filter((s) => s.subscriptionId !== subId).map((s) => s.key));
   const removed = new Set();
@@ -64,7 +65,8 @@ export function mergeSubscription(st, subId, res, now) {
   }
   const subscriptions = st.subscriptions.map((x) => (x.id !== subId ? x : {
     ...x,
-    name: x.customName ? x.name : res.title || x.name,
+    // Название от провайдера (profile-title) — чужой текст: чистится, как имена из резервной копии.
+    name: x.customName ? x.name : cleanName(res.title) || x.name,
     updatedAt: now,
     info: res.info ?? null,
     intervalHours: res.updateIntervalHours > 0 ? res.updateIntervalHours : x.intervalHours,
@@ -102,11 +104,8 @@ export function isDue(sub, now) {
   return typeof sub.updatedAt !== 'number' || now - sub.updatedAt >= (sub.intervalHours || 12) * 3600e3;
 }
 
-// subHost — название подписки по умолчанию: адрес сервера подписки.
+// subHost — название подписки по умолчанию: сервер подписки, как на экране подписки (urlHost):
+// без «логин:пароль@» и того, что прилипло к имени сервера («sub.example.com;ключ»).
 export function subHost(url) {
-  try {
-    return new URL(url).hostname;
-  } catch {
-    return t('sub.title');
-  }
+  return urlHost(url) || t('sub.title');
 }

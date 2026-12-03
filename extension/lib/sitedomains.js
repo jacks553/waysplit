@@ -93,11 +93,17 @@ export function canAttach(index, rule, key) {
 // Возвращает новый список правил (исходный не меняется).
 export function attachSets(rules, data, ids = null) {
   const out = rules.map((r) => ({ ...r, siteDomains: [...(r.siteDomains || [])], siteDomainsRemoved: [...(r.siteDomainsRemoved || [])] }));
+  // Указатель строится один раз и пополняется по ходу: заново на каждый домен — квадрат при
+  // тысячах правил из файла.
+  const index = indexRules(out);
   for (const rule of out) {
     if (ids && !ids.has(rule.id)) continue;
     for (const d of setDomainsFor(data, rule.domain)) {
       const key = cleanSiteDomain(d);
-      if (key && canAttach(indexRules(out), rule, key)) rule.siteDomains.push(key);
+      if (key && canAttach(index, rule, key)) {
+        rule.siteDomains.push(key);
+        index.attached.set(key, rule);
+      }
     }
   }
   return out;

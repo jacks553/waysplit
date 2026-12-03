@@ -2,7 +2,7 @@
 // резервная копия; внизу — «Диагностика», «Помощь», «Сообщить об ошибке» и версии.
 // Каждое изменение сразу уходит в фон (setSetting); неверное значение — сообщение и прежнее значение.
 
-import { send } from '../lib/format.js';
+import { readJsonFile, send } from '../lib/format.js';
 import { PORT_RANGE } from '../lib/storage.js';
 import { LANGS, language, t } from '../lib/i18n.js';
 import { DOWNLOAD_URL, ISSUES_URL, PHRASES_HOST_VERSION, helpUrl, olderThan } from '../lib/companion.js';
@@ -31,6 +31,9 @@ function render() {
   $('helpLink').href = helpUrl(); // у каждого языка своя страница помощи
   for (const r of document.querySelectorAll('input[name="onFailure"]')) r.checked = r.value === settings.onFailure;
   $('webrtcProtection').checked = settings.webrtcProtection;
+  // Вложенный флажок недоступен, пока защита выключена; его галочка при этом сохраняется.
+  $('webrtcRules').checked = settings.webrtcRules;
+  $('webrtcRules').disabled = !settings.webrtcProtection;
   $('setRulesWhenOff').checked = settings.rulesWhenOff;
   $('setRuDirect').checked = settings.ruDirect;
   $('autoSiteDomains').checked = settings.autoSiteDomains;
@@ -78,7 +81,11 @@ async function save(key, value, okKey = 'common.saved') {
 for (const r of document.querySelectorAll('input[name="onFailure"]')) {
   r.addEventListener('change', () => save('onFailure', r.value, `settings.onFailure.${r.value}.toast`));
 }
-$('webrtcProtection').addEventListener('change', (e) => save('webrtcProtection', e.target.checked));
+$('webrtcProtection').addEventListener('change', (e) => {
+  $('webrtcRules').disabled = !e.target.checked;
+  save('webrtcProtection', e.target.checked);
+});
+$('webrtcRules').addEventListener('change', (e) => save('webrtcRules', e.target.checked));
 // Та же настройка — и в меню «⋯» вкладки «Правила».
 $('setRulesWhenOff').addEventListener('change', (e) => save('rulesWhenOff', e.target.checked, e.target.checked ? 'rules.whenOff.on' : 'rules.whenOff.off'));
 // «Российские сайты — без VPN» — тот же переключатель, что на «Главной».
@@ -137,11 +144,9 @@ function restoreBackup() {
   input.addEventListener('change', async () => {
     const file = input.files[0];
     if (!file) return;
-    let data;
-    try {
-      data = JSON.parse(await file.text());
-    } catch {
-      toast(t('file.notJson'), 'error');
+    const { data, error } = await readJsonFile(file);
+    if (error) {
+      toast(error, 'error');
       return;
     }
     if (!(await ask({ title: t('backup.ask.title'), text: t('backup.ask.text'), ok: t('backup.ask.ok'), danger: true }))) return;

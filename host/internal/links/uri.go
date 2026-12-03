@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"waysplit/host/internal/hostlog"
 	"waysplit/host/internal/msg"
 )
 
@@ -32,7 +33,7 @@ func splitLink(s string) (*rawLink, error) {
 	r := &rawLink{scheme: strings.ToLower(s[:i])}
 	rest := s[i+3:]
 	if j := strings.IndexByte(rest, '#'); j >= 0 {
-		r.name = strings.TrimSpace(unescape(rest[j+1:]))
+		r.name = hostlog.CleanName(unescape(rest[j+1:])) // имя пишет провайдер: см. CleanName
 		rest = rest[:j]
 	}
 	if j := strings.IndexByte(rest, '?'); j >= 0 {
@@ -74,7 +75,8 @@ func splitLink(s string) (*rawLink, error) {
 	if r.host == "" {
 		return nil, msg.E("no_address")
 	}
-	if strings.ContainsAny(r.host, " \t/\\?#@%") {
+	// Управляющие символы и знаки направления текста: адрес уходит в окно и в журнал.
+	if strings.ContainsAny(r.host, " \t/\\?#@%") || hostlog.HasControl(r.host) {
 		return nil, msg.E("bad_address", "host", r.host)
 	}
 	return r, nil

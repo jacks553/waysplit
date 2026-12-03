@@ -21,7 +21,7 @@
 #  8. -Sources: архивы исходного кода ядер этих версий в dist\sources (их прикладываем к выпуску:
 #     GPL-3.0 у sing-box, MPL-2.0 у Xray);
 #  9. текст выпуска dist\release-notes.md: раздел версии из CHANGELOG.md, как установить (разделы
-#     README.md «Как установить», «Ручная установка (запасной вариант)» и «Переход с ручной версии
+#     README.md «Как установить», «Ручная установка» и «Переход с ручной версии
 #     на версию из магазина»), SHA-256 архивов, ядра и где их исходный код.
 param(
   [Parameter(Mandatory = $true)][string]$Tag,
@@ -218,6 +218,8 @@ Push-Location (Join-Path $root 'host')
 try {
   Exec 'go vet (host)' { & $go vet ./... }
   Exec 'go test (host)' { & $go test ./... }
+  # Выпускная сборка (-tags release): переменные WAYSPLIT_SINGBOX и WAYSPLIT_XRAY не действуют
+  Exec 'go test -tags release (corebin)' { & $go test -tags release ./internal/corebin }
 } finally { Pop-Location }
 
 Step 'Тесты расширения (npm test)'
@@ -274,7 +276,7 @@ if (-not $section) { Fail "в CHANGELOG.md нет раздела «## $version»
 # Как установить — разделы README (один и тот же текст и там, и в описании выпуска): магазин и
 # компаньон, ручная установка как запасной вариант, переход с ручной версии на версию из магазина.
 $parts = @()
-foreach ($h in @('Как установить', 'Ручная установка (запасной вариант)', 'Переход с ручной версии на версию из магазина')) {
+foreach ($h in @('Как установить', 'Ручная установка', 'Переход с ручной версии на версию из магазина')) {
   $text = Section 'README.md' ('^## ' + [regex]::Escape($h) + '\s*$') -WithHeading
   if (-not $text) { Fail "в README.md нет раздела «## $h» — он нужен для описания выпуска" }
   if ($text -match '\]\((?!https?://)') { Fail "в разделе README «$h» есть ссылка не с https:// — в описании выпуска она не сработает" }

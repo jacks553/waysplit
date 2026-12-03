@@ -1,10 +1,11 @@
 // Экран «Диагностика» (SPEC 3.6): версии, ID расширения, ядра, кто управляет прокси, WebRTC,
-// «Мой IP сейчас», журналы (компаньон отдаёт их уже без секретов) и отчёт для отладки — тоже
-// без секретов.
+// «Мой IP сейчас», журналы (компаньон отдаёт их уже без секретов) и отчёт для отладки — без
+// секретов, адресов, доменов сайтов и имени пользователя (lib/report.js).
 
-import { coreText, fmtDate, maskUrl, noFlags, pingError, send, serverMeta } from '../lib/format.js';
+import { coreText, fmtDate, noFlags, send } from '../lib/format.js';
+import { buildReport } from '../lib/report.js';
 import { normalize } from '../lib/storage.js';
-import { has, language, t } from '../lib/i18n.js';
+import { has, t } from '../lib/i18n.js';
 import { hostText } from '../lib/hostmsg.js';
 import { el, setIcon } from './ui.js';
 import { openScreen } from './state.js';
@@ -23,42 +24,13 @@ const word = (key, fallback) => (has(key) ? t(key) : fallback);
 const coreError = (e) => (e ? hostText(e, e.message) : '');
 const fact = (name, value) => [el('dt', { textContent: name }), el('dd', { textContent: value })];
 
-// report — отчёт для отладки. Ссылок серверов, uuid, паролей и адресов подписок в нём нет.
+// report — отчёт для отладки (lib/report.js): адреса серверов и подписок, домены сайтов и имя
+// пользователя Windows в нём скрыты.
 async function report(last) {
   const st = normalize(await chrome.storage.local.get(null));
-  const { hello, core, status, logs, events } = last;
-  const lines = [
-    t('report.head'),
-    t('report.time', { v: fmtDate(Date.now()) }),
-    t('report.ext', { version: chrome.runtime.getManifest().version, id: chrome.runtime.id }),
-    t('report.browser', { v: navigator.userAgent }),
-    t('report.language', { v: `${language()} (${st.settings.language}), Chrome ${chrome.i18n.getUILanguage()}` }),
-    t('report.host', { v: hello.error ? t('report.error', { error: hello.error }) : `${hello.hostVersion}, sing-box ${hello.singboxVersion || coreError(hello.singboxError)}, Xray ${hello.xrayVersion || coreError(hello.xrayError) || '—'}` }),
-    t('report.core', { v: JSON.stringify(core) }),
-    t('report.status', { v: JSON.stringify(status) }),
-    t('report.settings', { v: JSON.stringify(st.settings) }),
-    t('report.vpn', { enabled: st.enabled, server: st.currentServerId }),
-    t('report.servers', { n: st.servers.length }),
-    ...st.servers.map((s) => `  ${[s.id, s.name, serverMeta(s), t('report.localPort', { port: s.localPort }), s.subscriptionId && t('report.sub', { id: s.subscriptionId }),
-      s.lastPingMs ? t('fmt.ms', { ms: s.lastPingMs }) : pingError(s)].filter(Boolean).join(' · ')}`),
-    t('report.subs', { n: st.subscriptions.length }),
-    ...st.subscriptions.map((x) => `  ${[x.id, x.name, maskUrl(x.url), x.updatedAt ? fmtDate(x.updatedAt) : t('report.sub.never'), x.device && t('report.sub.device'),
-      x.lastError && t('report.error', { error: hostText(x.lastErrorMsg, x.lastError) })].filter(Boolean).join(' · ')}`),
-    t('report.rules', {
-      all: st.rules.length, direct: st.rules.filter((r) => r.action === 'direct').length,
-      proxy: st.rules.filter((r) => r.action === 'proxy').length, off: st.rules.filter((r) => !r.enabled).length,
-    }),
-    t('report.favs', { n: st.favorites.length }),
-    t('report.events'),
-    ...events.slice(-30).map((e) => `  ${fmtDate(e.at)} ${e.level} ${e.text}`),
-    `${t('diag.log.host')}:`,
-    logs.host || logs.error || '',
-    `${t('diag.log.singbox')}:`,
-    logs.singbox || '',
-    `${t('diag.log.xray')}:`,
-    logs.xray || '',
-  ];
-  return lines.join('\n').replace(/\b(vless|vmess|trojan|ss|hysteria2|hy2|tuic):\/\/\S+/gi, '$1://***'); // на всякий случай
+  return buildReport(st, last, {
+    now: Date.now(), version: chrome.runtime.getManifest().version, id: chrome.runtime.id, userAgent: navigator.userAgent, uiLanguage: chrome.i18n.getUILanguage(),
+  });
 }
 
 export function openDiag() {

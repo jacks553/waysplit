@@ -33,6 +33,7 @@
     <section class="panel" id="panel-home" role="tabpanel" aria-labelledby="tab-home">
       <button class="srv-line" id="serverRow" type="button" hidden>
         <span id="srvBars"></span>
+        <span class="tag" id="srvAuto" data-i18n="auto.tag" hidden></span>
         <span class="srv-name" id="srvName"></span>
         <span class="srv-ms" id="srvMs"></span>
         <span class="chev" aria-hidden="true"></span>
@@ -47,9 +48,13 @@
         <strong data-i18n="home.conflict.title"></strong>
         <span data-i18n="home.conflict.text"></span>
       </div>
+      <div class="lcd-alert" id="policy" role="alert" hidden>
+        <strong data-i18n="home.policy.title"></strong>
+        <span data-i18n="home.policy.text"></span>
+      </div>
       <div class="lcd-alert" id="webrtcWarn" role="alert" hidden>
         <strong data-i18n="home.webrtc.title"></strong>
-        <span data-i18n="home.webrtc.text"></span>
+        <span id="webrtcWarnText"></span>
       </div>
 
       <div class="lcd-alert" id="problem" hidden>
@@ -61,6 +66,24 @@
           <a class="btn" id="download" href="#" target="_blank" rel="noopener" data-i18n="common.download"></a>
           <a class="release-link" id="releasePage" href="#" target="_blank" rel="noopener" data-i18n="home.releasePage"></a>
         </div>
+      </div>
+
+      <!-- Компаньон старше советуемого (STYLE.md, пункт 25): «Скачать» — страница выпуска на GitHub. -->
+      <div class="update-line" id="hostUpdate" role="status" hidden>
+        <p class="update-text">
+          <span class="update-title" id="hostUpdateText"></span>
+          <span class="update-note" data-i18n="home.hostUpdate.note"></span>
+        </p>
+        <button class="ghost" id="hostUpdateBtn" type="button" data-i18n="home.hostUpdate.button"></button>
+      </div>
+      <!-- Новая версия из магазина ждёт перезапуска (версия 1.3.1, lib/controller.js; вид — STYLE.md,
+           пункт 24): «Обновить» — фон снимает прокси и ядро и перезапускает расширение, окно закроется само. -->
+      <div class="update-line" id="update" role="status" hidden>
+        <p class="update-text">
+          <span class="update-title" id="updateText"></span>
+          <span class="update-note" data-i18n="home.update.note"></span>
+        </p>
+        <button class="ghost" id="updateBtn" type="button" data-i18n="home.update.button"></button>
       </div>
 
       <button class="ru-row sep-top" id="ruSwitch" type="button" role="switch" aria-checked="false" data-i18n-title="ru.sub" hidden>
@@ -195,6 +218,9 @@
         <label class="check"><input type="checkbox" id="webrtcProtection">
           <span class="opt"><span class="opt-name" data-i18n="settings.webrtc"></span>
             <span class="opt-note" data-i18n="settings.webrtc.note"></span></span></label>
+        <label class="check nested"><input type="checkbox" id="webrtcRules">
+          <span class="opt"><span class="opt-name" data-i18n="settings.webrtcRules"></span>
+            <span class="opt-note" data-i18n="settings.webrtcRules.note"></span></span></label>
         <label class="field"><span data-i18n="settings.autoConnect"></span>
           <select class="select-small" id="autoConnect">
             <option value="restore" data-i18n="settings.autoConnect.restore"></option>
@@ -264,13 +290,20 @@
     </section>
   </main>
 
-  <!-- Зона клавиши питания: под экраном, только на «Главной». Слева лампочка с подписью. -->
+  <!-- Зона клавиши питания: под экраном, только на «Главной». Слева лампочка с подписью, справа клавиша
+       «Авто» (STYLE.md, «Режим Авто», «Клавиша Авто на корпусе»). -->
   <div class="power-zone" id="powerZone" data-led="off">
     <div class="led-box"><span class="led" aria-hidden="true"></span><span class="led-label" id="ledLabel"></span></div>
     <button class="power" id="power" type="button" aria-pressed="false" data-state="off">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>
     </button>
-    <div class="led-box" aria-hidden="true"></div>
+    <div class="auto-box">
+      <button class="auto-switch" id="autoKey" type="button" role="switch" aria-checked="false" data-i18n-aria-label="auto.key.title" data-i18n-title="auto.key.title">
+        <span class="auto-track" aria-hidden="true"><span class="auto-thumb"></span></span>
+        <span class="auto-name" data-i18n="auto.key.name"></span>
+        <span class="auto-sub" data-i18n="auto.key.sub"></span>
+      </button>
+    </div>
   </div>
 
   <div class="screens" id="screens"></div>

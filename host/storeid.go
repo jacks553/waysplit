@@ -1,5 +1,10 @@
 package main
 
+import (
+	"slices"
+	"strings"
+)
+
 // storeExtensionID — ID расширения в Chrome Web Store (SPEC-STORE.md, 1.1). Магазин назначил его
 // при первой загрузке архива (черновик, 2026-11-09), и он не совпадает с ID для разработки
 // (extensionID из поля key — его же у расширения для ручной установки из выпуска на GitHub).
@@ -15,6 +20,13 @@ func extensionIDs() []string {
 		ids = append(ids, storeExtensionID)
 	}
 	return ids
+}
+
+// allowedOrigin — Chrome запустил компаньон для расширения из списка extensionIDs (аргумент
+// chrome-extension://ID/, как в allowed_origins манифеста).
+func allowedOrigin(origin string) bool {
+	id, ok := strings.CutPrefix(origin, "chrome-extension://")
+	return ok && slices.Contains(extensionIDs(), strings.TrimSuffix(id, "/"))
 }
 
 // validExtID — ID расширения Chrome: 32 буквы a–p.

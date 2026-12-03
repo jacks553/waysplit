@@ -39,6 +39,9 @@ type Result struct {
 	Error       string   `json:"error,omitempty"`
 	Headers     []Header `json:"headers,omitempty"`
 	Body        *Body    `json:"body,omitempty"`
+	// RedirectLocal — сервер подписки перенаправил на этот компьютер или в локальную сеть
+	// (links.ErrRedirectLocal): это ответ сервера, а не сбой сети.
+	RedirectLocal bool `json:"-"`
 }
 
 // Header — заголовок ответа (значение уже без секретов) и пояснение по-русски.
@@ -127,6 +130,9 @@ func HideURL(rawURL string) {
 	}
 }
 
+// get — запрос способа; переменная — чтобы тест подменил сеть.
+var get = links.Get
+
 // one — один способ: запрос — links.Get (тот же, что при скачивании подписки).
 func one(ctx context.Context, rawURL string, c Client, device bool, o Options) Result {
 	r := Result{Client: c.Name, UserAgent: c.UserAgent, Device: device}
@@ -139,7 +145,7 @@ func one(ctx context.Context, rawURL string, c Client, device bool, o Options) R
 		hdr = o.Device.Header()
 	}
 	t0 := time.Now()
-	resp, err := links.Get(ctx, links.Request{URL: rawURL, UserAgent: c.UserAgent, Proxy: o.Proxy, Header: hdr, Timeout: timeout})
+	resp, err := get(ctx, links.Request{URL: rawURL, UserAgent: c.UserAgent, Proxy: o.Proxy, Header: hdr, Timeout: timeout})
 	r.Ms = time.Since(t0).Milliseconds()
 	if resp != nil {
 		r.Redirects = resp.Redirects
@@ -148,8 +154,13 @@ func one(ctx context.Context, rawURL string, c Client, device bool, o Options) R
 	case errors.Is(err, links.ErrBadURL), errors.Is(err, links.ErrDeviceInsecure):
 		r.Error = err.Error()
 		return r
+	case errors.Is(err, links.ErrRedirectLocal):
+		r.Error, r.RedirectLocal = err.Error(), true
+		return r
 	case err != nil:
-		r.Error = links.NetError(err)
+		// В причине бывает хост подписки («адрес сервера подписки не найден (хост)»), а ключ
+		// бывает и в поддомене: HideURL запомнил хост секретом.
+		r.Error = hostlog.Mask(links.NetError(err))
 		return r
 	}
 	r.Status = resp.Status
@@ -157,7 +168,7 @@ func one(ctx context.Context, rawURL string, c Client, device bool, o Options) R
 	r.ContentType = hostlog.Mask(resp.Header.Get("Content-Type"))
 	r.Headers = maskHeaders(resp.Header)
 	if resp.ReadErr != nil {
-		r.Error = "ответ оборвался: " + links.NetError(resp.ReadErr)
+		r.Error = "ответ оборвался: " + hostlog.Mask(links.NetError(resp.ReadErr))
 	}
 	if resp.TooBig {
 		r.Error = "ответ больше 10 МБ — дальше не читал"

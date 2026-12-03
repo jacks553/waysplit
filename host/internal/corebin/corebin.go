@@ -18,11 +18,11 @@ import (
 	"waysplit/host/internal/msg"
 )
 
-// Find ищет программу ядра: путь из переменной окружения envVar (для отладки) или файл name
-// рядом с компаньоном. Возвращает полный путь; "" — не нашлось.
+// Find ищет программу ядра: путь из переменной окружения envVar (только в отладочной сборке, см.
+// envOverride) или файл name рядом с компаньоном. Возвращает полный путь; "" — не нашлось.
 func Find(envVar, name string) string {
 	var tried []string
-	if p := os.Getenv(envVar); p != "" {
+	if p := os.Getenv(envVar); p != "" && envOverride {
 		tried = append(tried, p)
 	}
 	if exe, err := os.Executable(); err == nil {

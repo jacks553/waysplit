@@ -92,13 +92,15 @@ type Reality struct {
 	Mldsa65Verify string `json:"mldsa65Verify,omitempty"`
 }
 
-// XHTTP — extra переносится из ссылки как есть (Xray сам раскладывает его по настройкам XHTTP;
-// host, path и mode из ссылки важнее того, что в extra).
+// XHTTP — из extra в ссылке переносятся только ключи белого списка (extra.go); Xray сам
+// раскладывает extra по настройкам XHTTP, host, path и mode из ссылки важнее.
 type XHTTP struct {
-	Host  string          `json:"host,omitempty"`
-	Path  string          `json:"path,omitempty"`
-	Mode  string          `json:"mode,omitempty"`
-	Extra json.RawMessage `json:"extra,omitempty"`
+	Host  string         `json:"host,omitempty"`
+	Path  string         `json:"path,omitempty"`
+	Mode  string         `json:"mode,omitempty"`
+	Extra map[string]any `json:"extra,omitempty"`
+
+	dropped []string // ключи extra, которые не попали в конфиг: Build пишет их в журнал
 }
 
 type HostPath struct {
@@ -193,7 +195,7 @@ func OutboundFor(s *links.Server, tag string) (Outbound, []string, error) {
 		}
 		x := &XHTTP{Host: s.Host, Path: s.Path, Mode: s.Mode}
 		if s.Extra != "" {
-			x.Extra = json.RawMessage(s.Extra)
+			x.Extra, x.dropped = xhttpExtra(s.Extra)
 		}
 		st.Network, st.XHTTPSettings = "xhttp", x
 	case "ws":
@@ -265,14 +267,17 @@ func Build(entries []singbox.Entry, level string) (*Built, error) {
 			fail(msg.New("link_bad", "error", msg.From(err)))
 			continue
 		}
-		hostlog.AddSecret(s.UUID) // uuid бывает и не в виде UUID — маска uuid его не узнает
+		hostlog.AddServerSecret(s.UUID) // uuid бывает и не в виде UUID — маска uuid его не узнает
 		if s.Encryption != "none" {
-			hostlog.AddSecret(s.Encryption) // ключ VLESS Encryption
+			hostlog.AddServerSecret(s.Encryption) // ключ VLESS Encryption
 		}
 		out, warns, err := OutboundFor(s, "out-"+e.ID)
 		if err != nil {
 			fail(msg.From(err))
 			continue
+		}
+		if x := out.StreamSettings.XHTTPSettings; x != nil && len(x.dropped) > 0 {
+			hostlog.Printf("сервер %s: из extra у XHTTP не взяты ключи вне белого списка или с неверным типом: %s", e.ID, logKeys(x.dropped))
 		}
 		in := "in-" + e.ID
 		c := b.Config

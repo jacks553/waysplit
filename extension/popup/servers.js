@@ -3,7 +3,7 @@
 // скопировать ссылку, выше / ниже, удалить), порядок — и перетаскиванием. Экраны: «Добавить»,
 // «Подписка» (сведения, обновить, проверить, переименовать, удалить).
 
-import { addSummary, fmtBytes, fmtDate, maskUrl, matches, send, subError } from '../lib/format.js';
+import { addSummary, fmtBytes, fmtDate, maskUrl, matches, send, skippedCount, subError } from '../lib/format.js';
 import { fill, slot, t } from '../lib/i18n.js';
 import { $, ask, el, openMenu, setIcon, toast } from './ui.js';
 import { S, defineTab, isFav, openScreen, closeScreen, serverById } from './state.js';
@@ -54,7 +54,7 @@ function render() {
     parts.push(g.sub ? subHead(g.sub) : el('h3', { className: 'group-title' },
       el('span', { textContent: g.title }), el('span', { className: 'count', textContent: String(g.list.length) })));
     const ul = el('ul', { className: 'srv-list' }, ...g.list.map((s) => {
-      const li = serverItem(s, { selected: s.id === view.currentServerId, full: true, more: true });
+      const li = serverItem(s, { selected: s.id === view.currentServerId, full: true, more: true, auto: view.autoServer && s.id === view.currentServerId });
       li.dataset.group = g.key;
       li.draggable = !filtered;
       return li;
@@ -188,6 +188,7 @@ $('srvGroups').addEventListener('click', (e) => {
   if (!s) return;
   if (action === 'star') toggleFavorite(s.id);
   else if (action === 'more') serverMenu(e.target.closest('button'), s);
+  else if (S.view.autoServer) run({ type: 'select', id: s.id }, t('auto.off.manual'));
   else if (s.id !== S.view.currentServerId) run({ type: 'select', id: s.id }, t('servers.selected', { name: s.name }));
 });
 $('srvGroups').addEventListener('keydown', (e) => {
@@ -257,7 +258,7 @@ $('pingAll').addEventListener('click', async () => {
 $('fastest').addEventListener('click', async () => {
   $('fastest').disabled = true;
   toast(t('servers.fastest.run'));
-  const done = await run({ type: 'fastest' }, (r) => t('servers.fastest.done', { name: serverById(r.id)?.name || r.id, ms: r.ms }));
+  const done = await run({ type: 'fastest' }, (r) => t(r.auto ? 'servers.fastest.auto' : 'servers.fastest.done', { name: serverById(r.id)?.name || r.id, ms: r.ms }));
   $('fastest').disabled = false;
   // Список сразу прокручивается к выбранной строке (она залита), без анимации. Строка перерисовывается,
   // когда из хранилища приходит новый текущий сервер, — поэтому чуть позже ответа.
@@ -317,15 +318,26 @@ function subMenu(anchor, sub) {
     { label: t('sub.update'), run: () => updateSub(sub) },
     { label: t('sub.menu.details'), run: () => openSub(sub.id) },
     { label: t('common.rename'), run: () => renameSub(sub) },
+    { label: t('sub.copyUrl'), run: () => copySubUrl(sub) },
     '-',
     { label: t('common.delete'), danger: true, run: () => removeSub(sub) },
   ]);
 }
 
+// copySubUrl — полный адрес подписки в буфер (на экране он скрыт: maskUrl; в отчёты и журнал не попадает).
+async function copySubUrl(sub) {
+  try {
+    await navigator.clipboard.writeText(sub.url);
+    toast(t('sub.copied'), 'keep');
+  } catch (err) {
+    toast(t('common.copyFailed', { error: err.message }), 'error');
+  }
+}
+
 async function updateSub(sub) {
   toast(t('sub.updating', { name: sub.name }));
   // Итог одной строкой: основное, потом уточнения — через «; » и в скобках.
-  await run({ type: 'updateSubscription', id: sub.id }, (r) => t('sub.updated', { name: r.name, added: r.added, removed: r.removed, kept: r.kept, skipped: r.skipped.length })
+  await run({ type: 'updateSubscription', id: sub.id }, (r) => t('sub.updated', { name: r.name, added: r.added, removed: r.removed, kept: r.kept, skipped: skippedCount(r.skipped) })
     + (r.rulesMoved ? `; ${t('sub.rulesMoved', { n: r.rulesMoved })}` : '')
     + (r.viaVpn ? ` (${t('sub.updated.viaVpn')})` : '')
     + (r.device ? `; ${t('sub.updated.device')}` : ''));
@@ -415,8 +427,11 @@ function openSub(id) {
       sc.setTitle(sub.name);
       sc.setSub(t('n.servers', { n: subServers(id).length }));
       const info = sub.info;
+      // Адрес — скрыт частично; под ним ссылка «Скопировать адрес» (полный адрес — только в буфер).
+      const copy = el('button', { type: 'button', className: 'link copy-url', textContent: t('sub.copyUrl'), onclick: () => copySubUrl(subOf(id) || sub) });
       const rows = [
-        ...fact(t('sub.f.url'), maskUrl(sub.url), 'url'),
+        el('dt', { textContent: t('sub.f.url') }),
+        el('dd', { className: 'url-cell' }, el('span', { className: 'url', textContent: maskUrl(sub.url), title: maskUrl(sub.url) }), copy),
         ...fact(t('sub.f.updated'), sub.updatedAt ? fmtDate(sub.updatedAt) : t('sub.f.never')),
         ...fact(t('sub.f.auto'), t('sub.f.every', { h: sub.intervalHours })),
       ];

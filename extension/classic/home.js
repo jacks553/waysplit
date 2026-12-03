@@ -83,8 +83,14 @@ function render() {
   $('detail').textContent = state === 'error' ? '' : detail;
 
   $('conflict').hidden = !st?.conflict;
+  // Прокси задан политикой компьютера (версия 1.4.0) — так и написать, а не «другое расширение».
+  const policy = st?.control === 'not_controllable';
+  $('conflictTitle').textContent = t(policy ? 'home.policy.title' : 'home.conflict.title');
+  $('conflictText').textContent = t(policy ? 'home.policy.text' : 'home.conflict.text');
+  renderUpdate();
   // Защита WebRTC должна стоять, а ею управляет другое расширение.
   $('webrtcWarn').hidden = !(view.enabled && view.settings.webrtcProtection && (st?.webrtc === 'other' || st?.webrtc === 'blocked'));
+  $('webrtcWarnText').textContent = t(st?.webrtc === 'blocked' ? 'home.webrtc.policy' : 'home.webrtc.text');
   if (state === 'error') showProblem(st.code, st.message);
   else if (hostProblem) showProblem(hostProblem.code, hostProblem.message);
   else $('problem').hidden = true;
@@ -355,6 +361,27 @@ $('reloadTab').addEventListener('click', async () => {
   if (S.site) await chrome.tabs.reload(S.site.tabId);
   $('reload').hidden = true;
 });
+// Версия 1.3.1: новая версия из магазина ждёт перезапуска. После «Обновить» кнопка недоступна,
+// а верхняя строка — «Перезапускаюсь…», пока окно не закроется.
+let restarting = false;
+function renderUpdate() {
+  $('update').hidden = !S.update;
+  $('updateText').textContent = !S.update ? '' : restarting ? t('home.update.restarting') : t('home.update.text', { version: S.update });
+  $('updateBtn').disabled = restarting;
+}
+
+// «Обновить»: фон снимает прокси и ядро и перезапускает расширение — окно закроется само.
+$('updateBtn').addEventListener('click', async () => {
+  restarting = true;
+  renderUpdate();
+  const resp = await send({ type: 'applyUpdate' });
+  if (!resp?.ok) {
+    restarting = false;
+    renderUpdate();
+    toast(resp?.error?.message || t('common.failed'), 'error');
+  }
+});
+
 $('siteNewReload').addEventListener('click', async () => {
   $('siteNew').hidden = true;
   if (!S.site) return;

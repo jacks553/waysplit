@@ -20,7 +20,7 @@ import (
 
 // Body — что лежит в ответе сервера подписки.
 type Body struct {
-	Format     string   `json:"format"`     // empty | html | base64 | links | happ-crypt | xray-json | singbox-json | clash-yaml | json | yaml | text
+	Format     string   `json:"format"`     // empty | html | base64 | links | happ-crypt | xray-json | singbox-json | clash-yaml | json | yaml | text | json-too-big | yaml-too-big
 	FormatText string   `json:"formatText"` // то же по-русски
 	HTMLTitle  string   `json:"htmlTitle,omitempty"`
 	Keys       []string `json:"keys,omitempty"` // структура JSON / YAML: только ключи
@@ -57,6 +57,9 @@ var formatTexts = map[string]string{
 	"json":         "JSON неизвестного вида",
 	"yaml":         "YAML неизвестного вида",
 	"text":         "непонятный текст",
+	// Больше links.MaxStructured: такую подписку Waysplit не разбирает (и проверка тоже — память).
+	"json-too-big": fmt.Sprintf("JSON больше %d МБ: Waysplit такой не разбирает", links.MaxStructured>>20),
+	"yaml-too-big": fmt.Sprintf("Clash / Mihomo YAML больше %d МБ: Waysplit такой не разбирает", links.MaxStructured>>20),
 }
 
 func (b *Body) set(format string) {
@@ -165,6 +168,10 @@ func Analyze(body []byte, contentType string) *Body {
 		b.set("html")
 		b.HTMLTitle = htmlTitle(t)
 	case strings.HasPrefix(t, "{") || strings.HasPrefix(t, "["):
+		if len(t) > links.MaxStructured {
+			b.set("json-too-big")
+			return b
+		}
 		var v any
 		if err := json.Unmarshal([]byte(t), &v); err != nil {
 			b.set("text")
@@ -175,6 +182,8 @@ func Analyze(body []byte, contentType string) *Body {
 	default:
 		text := links.DecodeBody([]byte(raw))
 		switch {
+		case isClash(t) && len(t) > links.MaxStructured:
+			b.set("yaml-too-big")
 		case isClash(t): // раньше ссылок: в YAML бывают адреса с «://» (проверка пинга, наборы правил)
 			b.set("clash-yaml")
 			analyzeClash(b, t)

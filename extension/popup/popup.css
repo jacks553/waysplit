@@ -112,7 +112,7 @@ html.full .app { width: min(100%, 760px); height: 100vh; margin: 0 auto; }
 .panel-scroll > * { flex: none; }
 
 .power-zone { flex: 1 0 116px; display: flex; align-items: center; justify-content: center; gap: 14px; }
-.led-box { width: 72px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.led-box { width: 88px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .led { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--led-off); }
 .power-zone[data-led="on"] .led, .power-zone[data-led="blink"] .led { background: var(--led-on); }
 .power-zone[data-led="rules"] .led { background: var(--led-rules); }
@@ -140,6 +140,34 @@ html.full .app { width: min(100%, 760px); height: 100vh; margin: 0 auto; }
 .power:active:not(:disabled) { transform: translateY(4px); box-shadow: none; }
 .power:disabled { opacity: 0.5; cursor: default; }
 .power:focus-visible { outline-offset: 3px; }
+/* Переключатель «Автовыбор сервера» (STYLE.md, «Режим Авто»): справа от клавиши питания, зеркально
+   лампочке. Колонки по бокам клавиши питания по 88, промежутки 14 — клавиша питания по центру окна.
+   Сверху переключатель 40×22 (скругление 11, рамка 2, бегунок 14 с отступом 2), под ним через 6
+   подпись в две строки «Автовыбор» / «сервера», обе 13 / 16 / 600 цветом --body-text. Нажимается весь
+   блок. Лампочки у переключателя нет: лампочка на корпусе одна. */
+.auto-box { width: 88px; display: flex; align-items: center; justify-content: flex-start; }
+.auto-switch {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--body-text);
+  text-align: left;
+  cursor: pointer;
+}
+.auto-track { position: relative; display: block; width: 40px; height: 22px; box-sizing: border-box; border: 2px solid var(--body-muted); border-radius: 11px; background: var(--key); }
+.auto-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--body-text); transition: transform 120ms; }
+.auto-switch[aria-checked="true"] .auto-track { background: var(--key-on); border-color: var(--key-on); }
+.auto-switch[aria-checked="true"] .auto-thumb { transform: translateX(18px); background: var(--key-on-text); }
+.auto-name, .auto-sub { font: 600 13px/16px var(--font-body); color: var(--body-text); white-space: nowrap; }
+.auto-sub { margin-top: -6px; } /* две строки одной подписи: промежуток 6 только под переключателем */
+.auto-switch:disabled { opacity: 0.5; cursor: default; }
+.auto-switch:focus-visible { outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .auto-thumb { transition: none; } }
 
 .tabbar { flex: none; display: flex; gap: 8px; height: 68px; padding: 0 16px 14px; }
 .tab {
@@ -265,6 +293,21 @@ html.full .app { width: min(100%, 760px); height: 100vh; margin: 0 auto; }
 .steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
 .download-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .release-link { font: 600 13px/18px var(--font-lcd); }
+
+/* Строка об обновлении (STYLE.md, пункт 24). Это не беда: рамка 2 пунктиром, без восклицательного
+   знака. Слева две строки 13 / 16, справа по центру контурная кнопка. */
+.update-line { display: flex; align-items: center; gap: 8px; border: 2px dotted var(--ink); padding: 4px 6px 4px 8px; }
+/* Пока строка видна, промежутки между блоками Главной 8 вместо 10: Главная с правилом у сайта помещается
+   в окно 600 без полосы прокрутки (STYLE.md, пункт 24). */
+#panel-home:has(> #update:not([hidden])), #panel-home:has(> #hostUpdate:not([hidden])) { gap: 8px; }
+.update-text { flex: 1; min-width: 0; display: grid; margin: 0; font: 500 13px/16px var(--font-lcd); overflow-wrap: anywhere; }
+.update-title { font-weight: 600; }
+.update-note { color: var(--ink-muted); }
+.update-line .ghost { flex: none; }
+/* Под строкой пунктира нет: её рамка сама отделяет её от остального, а без него блок «Этот сайт»
+   с кнопками и пояснением правила помещается в окно высотой 600 без прокрутки. */
+#update:not([hidden]) + .sep-top, #update:not([hidden]) + [hidden] + [hidden] + .sep-top,
+#hostUpdate:not([hidden]) + [hidden] + .sep-top, #hostUpdate:not([hidden]) + [hidden] + [hidden] + [hidden] + .sep-top { border-top: 0; padding-top: 0; }
 
 /* «Российские сайты без VPN»: строка с флажком справа, нажимается вся строка. */
 .ru-row {
@@ -534,6 +577,10 @@ html.full .app { width: min(100%, 760px); height: 100vh; margin: 0 auto; }
 .facts dt { font: 500 13px/18px var(--font-lcd); color: var(--ink-muted); overflow-wrap: anywhere; }
 .facts dd { margin: 0; font: 600 14px/18px var(--font-lcd); overflow-wrap: anywhere; }
 .facts dd.url { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Адрес подписки и под ним ссылка «Скопировать адрес»: 13 / 16 / 600, область нажатия 24 (STYLE.md, «Подписка»). */
+.facts dd.url-cell { display: grid; justify-items: start; min-width: 0; }
+.facts dd.url-cell .url { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lcd .facts .copy-url { font: 600 13px/16px var(--font-lcd); }
 .sub-notes { display: grid; gap: 6px; }
 .sub-notes:empty { display: none; }
 /* «Проверка подписки»: после пунктира. Флажок с пояснением 13 / 16. */

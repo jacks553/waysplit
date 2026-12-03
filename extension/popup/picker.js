@@ -8,6 +8,7 @@ import { ruleServer } from '../lib/rules.js';
 import { toUnicode } from '../lib/domains.js';
 import { barsEl, ccEl, el, setIcon, toast } from './ui.js';
 import { S, closeScreen, currentServer, isFav, openScreen, serverById, vpnOn } from './state.js';
+import { shortName } from '../lib/auto.js';
 
 // metaEl — вторая строка в строке сервера. Текст — в своём элементе: только так он обрезается
 // с многоточием (у самой строки display: flex, и текст прямо в ней обрезался бы без «…»).
@@ -16,8 +17,8 @@ function metaEl(text) {
 }
 
 // serverItem — строка сервера: флаг, имя, протокол мелко, полоски задержки, звёздочка.
-// full — с адресом (вкладка «Серверы»); more — кнопка «⋯».
-export function serverItem(s, { selected = false, full = false, more = false } = {}) {
+// full — с адресом (вкладка «Серверы»); more — кнопка «⋯»; auto — его сейчас выбрал Авто (метка «Авто»).
+export function serverItem(s, { selected = false, full = false, more = false, auto = false } = {}) {
   const li = el('li', { className: 'srv', tabIndex: 0 });
   li.dataset.id = s.id;
   li.setAttribute('role', 'option');
@@ -30,6 +31,7 @@ export function serverItem(s, { selected = false, full = false, more = false } =
   const meta = metaEl(`${failed ? ' · ' : ''}${parts.join(' · ')}`);
   if (failed) meta.prepend(el('span', { className: 'srv-fail', textContent: t('common.noAnswer') }));
   if (s.core === 'xray') meta.append(el('span', { className: 'tag', textContent: 'Xray', title: t('picker.xray.title') }));
+  if (auto) meta.append(autoTag());
   const fav = isFav(s);
   const star = el('button', { type: 'button', className: 'icon-btn star', title: t(fav ? 'fav.remove' : 'fav.add') });
   star.dataset.action = 'star';
@@ -47,6 +49,28 @@ export function serverItem(s, { selected = false, full = false, more = false } =
     li.append(b);
   }
   return li;
+}
+
+// autoTag — метка «Авто» (STYLE.md, «Режим Авто»): у сервера, который сейчас выбрал Авто.
+export function autoTag() {
+  return el('span', { className: 'tag', textContent: t('auto.tag'), title: t('auto.tag.title') });
+}
+
+// isAuto — этот сервер сейчас выбрал Авто.
+export const isAuto = (s) => S.view.autoServer && s.id === S.view.currentServerId;
+
+// autoSub — подпись строки «Авто» в выборе сервера (STYLE.md, таблица «Строка Авто»).
+function autoSub() {
+  const fav = S.view.servers.some(isFav);
+  if (!S.view.autoServer) return t(fav ? 'picker.auto.offFav' : 'picker.auto.offAll');
+  const auto = S.status?.auto;
+  if (!auto) return t('picker.auto.idle');
+  if (auto.phase === 'choosing') return t('auto.choosing');
+  if (auto.phase === 'nobody') return t('picker.auto.nobody');
+  const cur = currentServer();
+  if (!cur) return t('picker.auto.idle');
+  const server = shortName(splitFlag(cur.name).name, 18);
+  return auto.ms && auto.phase === 'watch' ? t('picker.auto.now', { server, ms: auto.ms }) : t('picker.auto.nowNoMs', { server });
 }
 
 // groupsOf — серверы по группам: избранное (если with fav), подписки по порядку, свои ссылки.
@@ -142,7 +166,7 @@ export function openPicker(mode) {
 
   // chosen — что сейчас выбрано: id сервера, 'same' (как у остальных), 'direct', 'current'.
   function chosen() {
-    if (mode.kind === 'main') return S.view.currentServerId;
+    if (mode.kind === 'main') return S.view.autoServer ? 'auto' : S.view.currentServerId;
     if (mode.kind === 'site') {
       const r = exact();
       if (!r) return 'same';
@@ -156,6 +180,8 @@ export function openPicker(mode) {
   }
 
   function specials() {
+    // Строка «Авто» — только в выборе сервера для всех сайтов (STYLE.md, «Режим Авто»).
+    if (mode.kind === 'main') return [{ key: 'auto', title: t('picker.auto'), sub: autoSub() }];
     if (mode.kind === 'site') {
       return [
         { key: 'same', title: t('picker.same'), sub: t(vpnOn() ? 'picker.same.on' : 'picker.same.off') },
@@ -165,7 +191,7 @@ export function openPicker(mode) {
     if (mode.kind === 'rule') {
       const cur = currentServer();
       return [
-        { key: 'current', title: t('action.proxyCurrent'), sub: cur ? t('picker.current.now', { server: shownName(cur.name) }) : t('picker.current.none') },
+        { key: 'current', title: t('action.proxyCurrent'), sub: cur ? t('picker.current.now', { server: shownName(cur.name) }) : t('picker.current.none'), tag: !!cur && isAuto(cur) },
         { key: 'direct', title: t('action.direct'), sub: t('picker.direct.rule') },
       ];
     }
@@ -175,8 +201,11 @@ export function openPicker(mode) {
   async function pick(key) {
     if (!key) return;
     let resp = { ok: true };
+    const manual = mode.kind === 'main' && key !== 'auto' && S.view.autoServer; // Авто выключится выбором вручную
     if (mode.kind === 'main') {
-      if (key !== S.view.currentServerId) resp = await send({ type: 'select', id: key });
+      // «Авто» — включить; сервер — выбрать вручную (Авто при этом выключается, даже если сервер тот же).
+      if (key === 'auto') resp = S.view.autoServer ? resp : await send({ type: 'setAuto', on: true });
+      else if (key !== S.view.currentServerId || S.view.autoServer) resp = await send({ type: 'select', id: key });
     } else if (mode.kind === 'site') {
       const r = exact();
       if (key === 'same') resp = r ? await send({ type: 'removeRules', ids: [r.id] }) : resp;
@@ -192,6 +221,7 @@ export function openPicker(mode) {
     }
     mode.onDone?.();
     closeScreen();
+    if (manual) toast(t('auto.off.manual'));
   }
 
   const screen = openScreen({
@@ -257,14 +287,16 @@ export function openPicker(mode) {
           li.setAttribute('role', 'option');
           li.setAttribute('aria-selected', String(sel === x.key));
           // Особая строка — без кода страны, место под него оставлено: имена стоят ровно.
-          li.append(el('span', { className: 'cc none' }), el('span', { className: 'srv-main' }, el('span', { className: 'srv-name', textContent: x.title }), metaEl(x.sub)));
+          const meta = metaEl(x.sub);
+          if (x.tag) meta.append(autoTag());
+          li.append(el('span', { className: 'cc none' }), el('span', { className: 'srv-main' }, el('span', { className: 'srv-name', textContent: x.title }), meta));
           return li;
         })));
       }
       for (const g of groupsOf(found)) {
         // Название — в своём элементе: длинное название подписки обрезается многоточием, пунктир остаётся.
         parts.push(el('h3', { className: 'group-title' }, el('span', { className: 'group-name', textContent: g.title, title: g.title })));
-        parts.push(el('ul', { className: 'srv-list' }, ...g.list.map((s) => serverItem(s, { selected: sel === s.id }))));
+        parts.push(el('ul', { className: 'srv-list' }, ...g.list.map((s) => serverItem(s, { selected: sel === s.id, auto: isAuto(s) }))));
       }
       if (!found.length) parts.push(el('p', { className: 'empty', textContent: t(servers.length ? 'common.nothingFound' : 'picker.noServers') }));
       const keep = sc.list.scrollTop;

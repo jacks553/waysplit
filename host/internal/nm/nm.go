@@ -17,6 +17,7 @@ import (
 	"io"
 	"runtime/debug"
 	"sync"
+	"time"
 
 	"waysplit/host/internal/hostlog"
 	"waysplit/host/internal/msg"
@@ -25,6 +26,14 @@ import (
 const (
 	MaxOut = 1024 * 1024 // больше Chrome не примет и оборвёт соединение
 	MaxIn  = 64 << 20
+
+	// MaxConcurrent — сколько запросов выполняется одновременно. Расширению столько не нужно;
+	// предел — запас прочности, чтобы поток запросов не плодил без счёта горутины и соединения.
+	// Пока все места заняты, следующий запрос не читается. Так задумано: короткие команды (status,
+	// stop) тоже ждут, и расширение, не дождавшись status за 5 с, перезапустит компаньон. Расширение
+	// шлёт одновременно меньше 16 запросов (автовыбор меряет по 8, подписки обновляются по одной),
+	// так что все места заняты только при сбое, и тогда перезапуск — разумный выход.
+	MaxConcurrent = 16
 )
 
 // Read читает одно сообщение. Соединение закрыто между сообщениями — io.EOF.
@@ -110,7 +119,7 @@ type response struct {
 
 // Serve читает запросы из in, пока Chrome не закроет соединение (тогда возвращает nil),
 // и отвечает в out. Каждый запрос выполняется отдельно: долгая команда (пинг, подписка)
-// не задерживает остальные. Ответы не перемешиваются.
+// не задерживает остальные; одновременно — не больше MaxConcurrent. Ответы не перемешиваются.
 func Serve(ctx context.Context, in io.Reader, out io.Writer, h Handler) error {
 	var mu sync.Mutex
 	send := func(r response) {
@@ -131,9 +140,16 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, h Handler) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	slots := make(chan struct{}, MaxConcurrent)
+	// running — запросы, которые ещё выполняются. Chrome закрыл соединение: команды получают отмену,
+	// Serve ждёт их, но не дольше finishWait, и только потом возвращается. Иначе ответы ещё
+	// писались бы в out, пока компаньон закрывается (детектор гонок go test -race это ловил).
+	var running sync.WaitGroup
 	for {
 		data, err := Read(in)
 		if err != nil {
+			cancel()
+			waitAtMost(&running, finishWait)
 			if errors.Is(err, io.EOF) {
 				return nil
 			}
@@ -145,7 +161,11 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, h Handler) error {
 			send(response{ID: req.ID, Error: Phrased("BAD_REQUEST", msg.New("bad_message"))})
 			continue
 		}
+		slots <- struct{}{}
+		running.Add(1)
 		go func() {
+			defer running.Done()
+			defer func() { <-slots }()
 			defer func() {
 				if p := recover(); p != nil {
 					hostlog.Printf("сбой в команде %s: %v\n%s", req.Cmd, p, debug.Stack())
@@ -159,6 +179,22 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, h Handler) error {
 			}
 			send(response{ID: req.ID, OK: true, Result: result})
 		}()
+	}
+}
+
+// finishWait — сколько Serve ждёт незаконченные команды после закрытия соединения.
+const finishWait = 2 * time.Second
+
+// waitAtMost ждёт wg, но не дольше d.
+func waitAtMost(wg *sync.WaitGroup, d time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
 	}
 }
 

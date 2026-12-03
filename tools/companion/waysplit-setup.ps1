@@ -23,6 +23,10 @@ param([switch]$Uninstall, [switch]$NoPause, [ValidateSet('ask', 'keep', 'delete'
 
 $ErrorActionPreference = 'Stop'
 
+# Пути из переменных — только через -LiteralPath: в -Path и без имени параметра PowerShell читает
+# [ ] как шаблон, а они бывают в пути к папке пользователя или к распакованному архиву (тогда
+# Test-Path отвечает «нет», а Remove-Item ничего не удаляет). Проверка — tools/release,
+# setup_paths_test.go. У New-Item такого параметра нет, но его путь шаблоном не читается.
 $App = Join-Path $env:LOCALAPPDATA 'Programs\Waysplit'
 $Data = Join-Path $env:LOCALAPPDATA 'Waysplit'
 $HostExe = 'waysplit-host.exe'
@@ -172,6 +176,32 @@ function StopOurs {
   }
 }
 
+# ReplaceFiles — новые файлы в папку программы поверх старых, даже пока старый компаньон и ядра
+# работают (VPN включён). Работающий exe Windows не даёт перезаписать, но даёт переименовать: старый
+# файл отходит в сторону (имя.old-xxxxxxxx), новый ложится на его место. Если завершить процессы
+# до копирования, Chrome через секунду снова запустил бы старый компаньон из этой же папки, и
+# копирование упало бы на занятом файле.
+function ReplaceFiles($src) {
+  RemoveAside # остатки прошлых установок
+  foreach ($f in $AppFiles) {
+    $to = Join-Path $App $f
+    if (Test-Path -LiteralPath $to) {
+      $name = "$f.old-" + [guid]::NewGuid().ToString('N').Substring(0, 8)
+      try { Rename-Item -LiteralPath $to -NewName $name -ErrorAction Stop } catch { }
+    }
+    try { Copy-Item -LiteralPath (Join-Path $src $f) -Destination $to -Force }
+    catch { Fail (T 'copyFail' $to $_.Exception.Message) }
+  }
+}
+
+# RemoveAside — удалить отодвинутые старые файлы. Пока процесс ещё не вышел, файл не удаляется:
+# он останется до следующей установки, это не мешает.
+function RemoveAside {
+  foreach ($old in @(Get-ChildItem -LiteralPath $App -Filter '*.old-*' -Force -ErrorAction SilentlyContinue)) {
+    Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
+  }
+}
+
 # CheckFiles — все файлы для установки на месте и совпадают с SHA256SUMS.txt (его пишет сборка
 # архива): архив распакован целиком, и при скачивании ничего не испортилось. Это проверка
 # целостности, не подлинности: подлинность — SHA-256 самого архива со страницы выпуска
@@ -216,7 +246,6 @@ function Install {
 
   Step (T 'stepProgram' $App)
   New-Item -ItemType Directory -Force $App | Out-Null
-  StopOurs
   $same = [IO.Path]::GetFullPath($src).TrimEnd('\') -ieq [IO.Path]::GetFullPath($App).TrimEnd('\')
   # Файлы прежних версий — до копирования: старый cores.txt и новый CORES.txt для Windows одно имя
   # (после копирования удалился бы новый). Запуск из самой папки программы: там это уже новые файлы.
@@ -225,14 +254,14 @@ function Install {
     $old = Join-Path $App $f
     if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue }
   }
+  if (-not $same) { ReplaceFiles $src }
   foreach ($f in $AppFiles) {
-    $to = Join-Path $App $f
-    if (-not $same) {
-      try { Copy-Item -LiteralPath (Join-Path $src $f) $to -Force }
-      catch { Fail (T 'copyFail' $to $_.Exception.Message) }
-    }
-    Unblock-File -LiteralPath $to -ErrorAction SilentlyContinue # отметка «скачано из интернета» — от архива
+    Unblock-File -LiteralPath (Join-Path $App $f) -ErrorAction SilentlyContinue # отметка «скачано из интернета» — от архива
   }
+  # Старый компаньон и ядра завершаются, когда новые файлы уже на месте: Chrome переподключится
+  # к новому компаньону, и VPN вернётся сам.
+  StopOurs
+  RemoveAside
   Say ((& (Join-Path $App $HostExe) version) -join ' ')
   Say (FirstLine (Join-Path $App 'sing-box.exe'))
   Say (FirstLine (Join-Path $App 'xray.exe'))
@@ -266,7 +295,7 @@ function AskDeleteDeviceId {
 function Remove {
   Say (T 'removeTitle')
   $idFile = Join-Path $Data 'device-id'
-  $hadId = Test-Path $idFile
+  $hadId = Test-Path -LiteralPath $idFile
   $keepId = $false
   if ($hadId) {
     switch ($DeviceId) {
@@ -276,24 +305,24 @@ function Remove {
     }
   }
   StopOurs
-  Set-Location $env:TEMP # из удаляемой папки нужно выйти, иначе Windows её не отдаст
+  Set-Location -LiteralPath $env:TEMP # из удаляемой папки нужно выйти, иначе Windows её не отдаст
 
   Step (T 'stepRegister')
   $exe = Join-Path $App $HostExe
   # Что компаньон пишет о снятой регистрации, не показываем: ниже то же самое говорит сам установщик,
   # уже проверив реестр. Ошибку компаньон пишет в другой поток, она остаётся видна.
-  if (Test-Path $exe) { & $exe uninstall | Out-Null }
-  if (Test-Path $RegKey) { Remove-Item $RegKey -Recurse -Force -ErrorAction SilentlyContinue }
-  $leftKey = Test-Path $RegKey
+  if (Test-Path -LiteralPath $exe) { & $exe uninstall | Out-Null }
+  if (Test-Path -LiteralPath $RegKey) { Remove-Item -LiteralPath $RegKey -Recurse -Force -ErrorAction SilentlyContinue }
+  $leftKey = Test-Path -LiteralPath $RegKey
   if ($leftKey) { Say (T 'keyLeft' $RegKey) } else { Say (T 'unregistered') }
 
   Step (T 'stepFiles')
   $left = @()
-  if (Test-Path $App) {
-    Remove-Item $App -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path $App) { $left += $App } else { Say (T 'removed' $App) }
+  if (Test-Path -LiteralPath $App) {
+    Remove-Item -LiteralPath $App -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $App) { $left += $App } else { Say (T 'removed' $App) }
   }
-  if (Test-Path $Data) {
+  if (Test-Path -LiteralPath $Data) {
     if ($keepId) {
       # Всё, кроме идентификатора: журналы, настройки ядер (в них данные серверов).
       Get-ChildItem -LiteralPath $Data -Force | Where-Object { $_.Name -ne 'device-id' } |
@@ -302,8 +331,8 @@ function Remove {
       if ($rest.Count -gt 0) { $left += $rest.FullName } else { Say (T 'removedData' $Data) }
       Say (T 'keptId' $idFile)
     } else {
-      Remove-Item $Data -Recurse -Force -ErrorAction SilentlyContinue
-      if (Test-Path $Data) { $left += $Data } else { Say (T 'removed' $Data) }
+      Remove-Item -LiteralPath $Data -Recurse -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $Data) { $left += $Data } else { Say (T 'removed' $Data) }
     }
   }
 
@@ -325,6 +354,9 @@ function Remove {
     Say (T 'manualGone2')
   }
 }
+
+# Для теста tools/release: только определения функций, без установки (папка программы — из $App).
+if ($env:WAYSPLIT_SETUP_FUNCS -eq '1') { return }
 
 try {
   if ($Uninstall) { Remove } else { Install }

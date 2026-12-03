@@ -15,6 +15,10 @@ export const DEFAULT_SETTINGS = {
   ruDirect: false,
   onFailure: 'block', // сервер недоступен: 'block' — не открывать сайт, 'direct' — напрямую
   webrtcProtection: true,
+  // Защита WebRTC и в режиме «только правила» (VPN выключен, работают правила «через VPN»). Политика
+  // WebRTC одна на весь Chrome: звонки на остальных сайтах тогда могут работать хуже, поэтому по
+  // желанию и изначально выключена. В копиях без этой настройки — выключена.
+  webrtcRules: false,
   autoConnect: 'restore', // при запуске Chrome: 'restore' — как было, 'off' — выключено
   portRangeStart: 27101,
   subscriptionUA: 'v2rayN/7.0',
@@ -39,6 +43,9 @@ export function normalize(raw = {}) {
     schemaVersion: raw.schemaVersion ?? SCHEMA_VERSION,
     enabled: raw.enabled === true,
     currentServerId: raw.currentServerId ?? null,
+    // autoServer — режим «Авто» (SPEC-AUTO.md): текущий сервер выбирает Waysplit. Нет поля — выключен
+    // (у тех, кто обновился); новая установка получает true (Controller.init).
+    autoServer: raw.autoServer === true,
     servers: Array.isArray(raw.servers) ? raw.servers : [],
     subscriptions: Array.isArray(raw.subscriptions) ? raw.subscriptions : [],
     // У правил из версии 1.0.0 «доменов сайта» нет — пустые списки.
@@ -68,9 +75,19 @@ export function freePort(servers, start = DEFAULT_SETTINGS.portRangeStart) {
 
 // newId — короткий id вида s_ab12 (сервер) или r_ab12 (правило), не совпадающий с имеющимися.
 export function newId(items, prefix = 's_', random = Math.random) {
-  const used = new Set(items.map((x) => x.id));
-  for (;;) {
-    const id = prefix + Math.floor(random() * 36 ** 4).toString(36).padStart(4, '0');
-    if (!used.has(id)) return id;
-  }
+  return idMaker(new Set(items.map((x) => x.id)), prefix, random)();
+}
+
+// idMaker — newId для пачки: used — занятые id (Set), выданный id сразу добавляется в него.
+// При импорте тысяч правил newId на каждое собирал бы занятые заново: время росло бы как квадрат.
+export function idMaker(used, prefix = 's_', random = Math.random) {
+  return () => {
+    for (;;) {
+      const id = prefix + Math.floor(random() * 36 ** 4).toString(36).padStart(4, '0');
+      if (!used.has(id)) {
+        used.add(id);
+        return id;
+      }
+    }
+  };
 }

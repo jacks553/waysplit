@@ -152,7 +152,8 @@ func TestFindAndClean(t *testing.T) {
 	p := filepath.Join(dir, "core.exe")
 	os.WriteFile(p, []byte("x"), 0o644)
 	t.Setenv("COREBIN_TEST_PATH", p)
-	if got := Find("COREBIN_TEST_PATH", "nope.exe"); got != p {
+	// В выпускной сборке переменная не действует (find_release_test.go).
+	if got := Find("COREBIN_TEST_PATH", "nope.exe"); envOverride && got != p {
 		t.Errorf("Find по переменной: %q", got)
 	}
 	t.Setenv("COREBIN_TEST_PATH", "")

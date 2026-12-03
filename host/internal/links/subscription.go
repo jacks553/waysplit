@@ -118,10 +118,10 @@ func FetchWith(ctx context.Context, rawURL, userAgent string, proxy *url.URL, ex
 	hostlog.AddSecret(rawURL)
 	resp, err := Get(ctx, Request{URL: rawURL, UserAgent: userAgent, Proxy: proxy, Header: extra})
 	switch {
-	case errors.Is(err, ErrBadURL), errors.Is(err, ErrDeviceInsecure):
+	case errors.Is(err, ErrBadURL), errors.Is(err, ErrDeviceInsecure), errors.Is(err, ErrRedirectLocal):
 		return nil, err
 	case err != nil:
-		hostlog.Printf("подписка %s: %v", hostlog.MaskURL(rawURL), err)
+		hostlog.Printf("подписка %s: %s", hostlog.MaskURL(rawURL), netReason(err))
 		return nil, &msg.Error{Text: msg.New("sub_net", "reason", netText(err))}
 	case resp.Status != http.StatusOK:
 		return nil, &HTTPError{Status: resp.StatusLine, Device: deviceState(resp.Header)}
@@ -138,6 +138,7 @@ func FetchWith(ctx context.Context, rawURL, userAgent string, proxy *url.URL, ex
 		return nil, err
 	}
 	sub := &Subscription{TextResult: ParseText(conv), Device: deviceState(resp.Header), Format: format}
+	// Имя и протокол пропущенных пишет провайдер: управляющие символы убрал NewLineError.
 	sub.Errors = append(sub.Errors, skipped...)
 	sub.Subscriptions = nil // адреса подписок внутри подписки не ходим
 	servers := sub.Servers[:0]
@@ -155,7 +156,7 @@ func FetchWith(ctx context.Context, rawURL, userAgent string, proxy *url.URL, ex
 		}
 	}
 	sub.Info = ParseUserInfo(resp.Header.Get("Subscription-Userinfo"))
-	sub.Title = DecodeTitle(resp.Header.Get("Profile-Title"))
+	sub.Title = hostlog.CleanName(DecodeTitle(resp.Header.Get("Profile-Title"))) // пишет провайдер, идёт в окно
 	sub.Announce = CleanAnnounce(resp.Header.Get("Announce"))
 	if h, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Profile-Update-Interval"))); err == nil && h > 0 {
 		sub.UpdateIntervalHours = h
@@ -166,6 +167,8 @@ func FetchWith(ctx context.Context, rawURL, userAgent string, proxy *url.URL, ex
 var (
 	colorRe   = regexp.MustCompile(`#[0-9A-Fa-f]{6}\b`)
 	controlRe = regexp.MustCompile(`[\x00-\x09\x0B-\x1F\x7F]`)
+	// bidiRe — знаки направления текста: в сообщении провайдера они переворачивали бы строку в окне.
+	bidiRe = regexp.MustCompile(`[\x{200E}\x{200F}\x{061C}\x{202A}-\x{202E}\x{2066}-\x{2069}]`)
 )
 
 // CleanAnnounce — сообщение провайдера (заголовок announce) обычным текстом: base64: раскодирован,
@@ -174,6 +177,7 @@ var (
 func CleanAnnounce(h string) string {
 	s := DecodeTitle(h)
 	s = controlRe.ReplaceAllString(colorRe.ReplaceAllString(strings.ReplaceAll(s, "\r\n", "\n"), ""), " ")
+	s = bidiRe.ReplaceAllString(s, "")
 	s = strings.TrimSpace(hostlog.Mask(s))
 	if r := []rune(s); len(r) > 500 {
 		s = string(r[:500]) + "…"
@@ -273,5 +277,35 @@ func netText(err error) msg.Text {
 	case strings.Contains(err.Error(), "certificate"):
 		return msg.New("net_cert")
 	}
-	return msg.New("raw", "error", hostlog.Mask(err.Error()))
+	return msg.New("raw", "error", netReason(err))
+}
+
+// urlInText — адрес внутри текста ошибки: в кавычках (так его пишет Go, %q; внутри бывают
+// пробелы и \") или без них.
+var urlInText = regexp.MustCompile(`"[A-Za-z][A-Za-z0-9+.-]*://(?:[^"\\]|\\.)*"|[A-Za-z][A-Za-z0-9+.-]*://[^\s"]+`)
+
+// netReason — причина сетевой ошибки текстом для окна, журнала и отчёта: без адреса запроса
+// (netCause) и без адресов в самой причине. Их Go тоже туда вставляет: перенаправление
+// на адрес, который не разобрать, — «failed to parse Location header "http://…/КЛЮЧ%zz"».
+// Этот адрес новый, маска его не знает, поэтому от каждого адреса остаются схема и хост.
+func netReason(err error) string {
+	s := urlInText.ReplaceAllStringFunc(netCause(err).Error(), func(u string) string {
+		if strings.HasPrefix(u, `"`) {
+			return `"` + hostlog.MaskURL(u[1:len(u)-1]) + `"`
+		}
+		return hostlog.MaskURL(u)
+	})
+	return hostlog.Mask(s)
+}
+
+// netCause — сетевая ошибка без адреса запроса. *url.Error пишет адрес запроса целиком
+// («Get "http://…/sub/КЛЮЧ": EOF»), и по-своему: после перенаправления — новый адрес, пробел
+// и кириллица — как %XX, логин без пароля. Маска такой адрес не узнаёт, поэтому
+// в окно, журнал и отчёт идёт только причина.
+func netCause(err error) error {
+	var ue *url.Error
+	for errors.As(err, &ue) && ue.Err != nil {
+		err = ue.Err
+	}
+	return err
 }

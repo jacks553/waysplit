@@ -22,8 +22,9 @@ package main
 //     subs-test.local.txt и другие *.local.*, идентификатор устройства, почта из git, имя
 //     пользователя Windows) и ищутся в каждом файле. Значения не печатаются — только где нашлось;
 //   - похожее на секреты (UUID, публичные IP, почта, ссылки на серверы не из примеров, закрытые
-//     ключи) — для просмотра глазами, значения сокращены.
-// Ваш секрет или запрещённый файл — ошибка; похожее — список «посмотреть».
+//     ключи) — для просмотра глазами, значения сокращены;
+//   - сообщение коммита: без строки Co-Authored-By (у публичных коммитов один автор) — до выгрузки.
+// Ваш секрет, запрещённый файл или соавтор в сообщении — ошибка; похожее — список «посмотреть».
 
 import (
 	"archive/tar"
@@ -47,7 +48,7 @@ import (
 
 // privateFiles — внутренние заметки автора: в публичный репозиторий не идут. Имя с «/» на конце —
 // папка целиком (design/ — макеты и описание стиля окна: рабочие материалы, не часть программы).
-var privateFiles = []string{"PROGRESS.md", "SPEC*.md", "design/"}
+var privateFiles = []string{"PROGRESS.md", "SPEC*.md", "AUDIT*.md", "design/"}
 
 // forbiddenNames — таких файлов в публичном репозитории быть не должно.
 var forbiddenNames = []string{"*.local.*", "links.local.txt", "*.pem", "*.key", "*backup*.json", "*.bak", "*.log",
@@ -332,6 +333,16 @@ func buildPublic(root, out, author, message string) error {
 		}
 		authorName, authorEmail = m[1], m[2]
 	}
+	// Сообщение коммита: -message, без него — «Waysplit <версия>» (так бывает только у первого
+	// коммита: поверх истории -message обязателен, см. ниже). Проверяется до выгрузки, чтобы при
+	// ошибке ни папка, ни клон публичного репозитория не менялись.
+	commitMsg := message
+	if strings.TrimSpace(commitMsg) == "" {
+		commitMsg = "Waysplit " + mustManifestVersion(root)
+	}
+	if err := checkCommitMessage(commitMsg); err != nil {
+		return err
+	}
 	head, err := gitOut(root, "rev-parse", "--short", "HEAD")
 	if err != nil {
 		return fmt.Errorf("git: %w", err)
@@ -518,13 +529,10 @@ func buildPublic(root, out, author, message string) error {
 			return err
 		}
 	}
-	if strings.TrimSpace(message) == "" {
-		message = "Waysplit " + mustManifestVersion(root)
-	}
 	for _, args := range [][]string{
 		{"add", "-A"},
 		{"-c", "user.name=" + authorName, "-c", "user.email=" + authorEmail,
-			"commit", "-q", "-m", strings.ReplaceAll(message, "\r\n", "\n")},
+			"commit", "-q", "-m", strings.ReplaceAll(commitMsg, "\r\n", "\n")},
 	} {
 		c := exec.Command("git", append([]string{"-C", out}, args...)...)
 		c.Env = env
@@ -537,6 +545,17 @@ func buildPublic(root, out, author, message string) error {
 		fmt.Printf("Новый коммит поверх истории %s: %s. Отправка — обычный git push, без перезаписи.\n", out, ids)
 	} else {
 		fmt.Printf("Создан репозиторий %s: один коммит %s\n", out, ids)
+	}
+	return nil
+}
+
+// checkCommitMessage — у коммитов публичного репозитория один автор. По строке Co-Authored-By
+// GitHub показывает у коммита второго автора, а убрать её из уже отправленной истории можно только
+// перезаписью истории и меток (аудит перед 1.4.0, № 20: две такие строки там уже есть).
+// Без учёта регистра: строку пишут и Co-authored-by, и Co-Authored-By.
+func checkCommitMessage(message string) error {
+	if strings.Contains(strings.ToLower(message), "co-authored-by") {
+		return errors.New("в сообщении коммита есть строка Co-Authored-By: у коммитов публичного репозитория один автор, уберите её из -message")
 	}
 	return nil
 }

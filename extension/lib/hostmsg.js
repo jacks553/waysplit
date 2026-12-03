@@ -38,3 +38,12 @@ export function hostText(from, text = '') {
   const p = hostPhrase(from, text);
   return p ? render(p) : String(text ?? '');
 }
+
+// hostSkipped — пропущенная строка из ответа компаньона (errors[]) → { text, reason }. За итоговой
+// записью («и ещё 49900, подробностей нет», «принимает не больше 199 серверов») стоит count строк:
+// он остаётся при ней, чтобы окно показало, сколько пропущено на самом деле (skippedCount).
+export function hostSkipped(e) {
+  const item = { text: e.text, reason: hostText(e, e.reason) };
+  if (Number.isInteger(e.count) && e.count > 1) item.count = e.count;
+  return item;
+}

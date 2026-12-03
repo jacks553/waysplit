@@ -2,6 +2,7 @@
 
 import { t } from './i18n.js';
 import { NO_ANSWER } from './i18n/legacy.js';
+import { toUnicode } from './domains.js';
 import { hostPhrase, hostText } from './hostmsg.js';
 
 export const PROTOCOLS = { vless: 'VLESS', hysteria2: 'HY2' };
@@ -91,6 +92,22 @@ export function freshPing(s, now = Date.now()) {
   return null;
 }
 
+// webrtcWarnShown — показать ли на Главной «Защита WebRTC не включилась»: фон хотел поставить защиту
+// (status.webrtcWant: VPN включён, работают правила «через VPN» или VPN включён без сервера), а ею
+// управляет другое расширение или политика компьютера.
+// autoKeyView — клавиша «Авто» на корпусе (STYLE.md): включена, пока Авто включён; без серверов
+// недоступна.
+export const autoKeyView = (view) => ({ checked: !!view?.autoServer, disabled: !(view?.servers?.length > 0) });
+
+// autoKeyToast — сообщение внизу после нажатия клавиши «Авто»: включил — что делает Авто; выключил —
+// какой сервер остаётся (без флага).
+export function autoKeyToast(on, server, t) {
+  if (on) return t('auto.key.on');
+  return server ? t('auto.key.off', { server: shownName(server.name) }) : t('auto.key.offNone');
+}
+
+export const webrtcWarnShown = (st) => !!st?.webrtcWant && (st.webrtc === 'other' || st.webrtc === 'blocked');
+
 // matches — поиск по имени и адресу без учёта регистра.
 export function matches(s, query) {
   const q = query.trim().toLowerCase();
@@ -122,10 +139,60 @@ export function fillActions(select, servers, value, nameOf = (name) => name) {
   select.value = [...select.options].some((o) => o.value === value) ? value : 'proxy:';
 }
 
-// maskUrl — адрес подписки без секретной части: https://sub.example.com/…
+// urlHost — сервер из адреса подписки без секретов: «sub.example.com», '' — не http(s) или не адрес.
+// Разбор через URL отбрасывает «логин:пароль@», путь, запрос и якорь. Имя сервера обрезается
+// на первом знаке, которого не бывает в имени сервера: «sub.example.com;ключ» → «sub.example.com»
+// («_» в имени бывает, его не режем). URL отдаёт кириллицу в punycode, а человек вводил
+// «пример.рф»: показываем буквами, как в правилах. Режем после декодирования: «com;ключ» URL
+// превращает в одну метку punycode, и обрезанная до декодирования она стала бы мусором.
+export function urlHost(u) {
+  let url;
+  try {
+    url = new URL(String(u ?? ''));
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+  if (url.hostname.startsWith('[')) return url.hostname;
+  return /^[\p{L}\p{N}\p{M}_.-]*/u.exec(toUnicode(url.hostname))[0];
+}
+
+// maskUrl — адрес подписки без секретной части: https://sub.example.com/… (сервер — urlHost).
 export function maskUrl(u) {
-  const m = /^(https?:\/\/[^/?#]+)/i.exec(String(u));
-  return m ? `${m[1]}/…` : '***';
+  const host = urlHost(u);
+  if (!host) return '***';
+  const url = new URL(String(u));
+  return `${url.protocol}//${host}${url.port ? `:${url.port}` : ''}/…`;
+}
+
+// NAME_BREAKS — переводы строки: \t \n \v \f \r, NEL, U+2028, U+2029; в имени они становятся пробелом.
+// NAME_JUNK — остальные управляющие символы (C0, DEL, C1) и знаки направления текста: ALM, LRM,
+// RLM, U+202A–U+202E, U+2066–U+2069; они убираются. Как CleanName у компаньона (hostlog).
+const NAME_BREAKS = /[\t-\r\x85\u2028\u2029]/g;
+const NAME_JUNK = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+
+// cleanName — имя из чужих данных (резервная копия, название подписки от провайдера): строка
+// без управляющих символов и знаков направления текста, до 100 знаков, как при переименовании.
+// Перевод строки в имени подделал бы строку журнала, знаки направления разворачивают текст в окне.
+// Не строка — ''. Знаки считаются по символам: обрезка не рвёт эмодзи пополам.
+export function cleanName(v) {
+  if (typeof v !== 'string') return '';
+  return [...v.replace(NAME_BREAKS, ' ').replace(NAME_JUNK, '').trim()].slice(0, 100).join('').trim();
+}
+
+// MAX_FILE_BYTES — предел файла резервной копии и файла правил. Своя копия весит килобайты;
+// файл в сотни мегабайт окно читало бы целиком в память и разбирало бы минутами.
+export const MAX_FILE_BYTES = 5 * 1024 * 1024;
+
+// readJsonFile — файл копии или правил из <input type="file">: { data } или { error } с текстом
+// сообщения. Файл больше MAX_FILE_BYTES не читается.
+export async function readJsonFile(file) {
+  if (file.size > MAX_FILE_BYTES) return { error: t('file.tooBig') };
+  try {
+    return { data: JSON.parse(await file.text()) };
+  } catch {
+    return { error: t('file.notJson') };
+  }
 }
 
 // fmtBytes — «12,3 ГБ» / «512 МБ».
@@ -160,14 +227,17 @@ export function fmtDate(ms, withTime = true) {
   });
 }
 
+// skippedCount — сколько строк пропущено: запись с count стоит за count строк, остальные — за одну.
+export const skippedCount = (skipped) => skipped.reduce((n, s) => n + (s.count > 1 ? s.count : 1), 0);
+
 // addSummary — итог добавления ссылок: «Добавлено 2, пропущено 1: …; подписка «X»: новых 34, …».
 export function addSummary({ added, skipped, subscriptions = [] }) {
   const reasons = [...new Set(skipped.map((s) => s.reason))];
   const parts = [];
-  if (added || skipped.length || !subscriptions.length) parts.push(`${t('add.summary', { added, skipped: skipped.length })}${reasons.length ? `: ${reasons.join('; ')}` : ''}`);
+  if (added || skipped.length || !subscriptions.length) parts.push(`${t('add.summary', { added, skipped: skippedCount(skipped) })}${reasons.length ? `: ${reasons.join('; ')}` : ''}`);
   for (const s of subscriptions) {
     const why = [...new Set(s.skipped.map((x) => x.reason))];
-    parts.push(`${t('add.sub', { name: s.name, servers: s.added + s.kept, added: s.added, skipped: s.skipped.length })}${why.length ? ` (${why.join('; ')})` : ''}` +
+    parts.push(`${t('add.sub', { name: s.name, servers: s.added + s.kept, added: s.added, skipped: skippedCount(s.skipped) })}${why.length ? ` (${why.join('; ')})` : ''}` +
       (s.device ? `; ${t('add.sub.device')}` : ''));
   }
   return parts.join('. ');

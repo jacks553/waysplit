@@ -43,6 +43,9 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+// Порт, на который PAC блокирует без сервера, — тот же расчёт, что в расширении: число не зашито в проверку.
+import { blockPort } from '../extension/lib/rules.js';
+import { DEFAULT_SETTINGS } from '../extension/lib/storage.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const chromePath = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
@@ -55,6 +58,11 @@ const expectedId = readFileSync(join(root, 'host', 'extid.go'), 'utf8').match(/e
 // то, что люди ставят вручную через «Загрузить распакованное расширение»).
 const extDir = resolve(process.env.WAYSPLIT_EXTENSION || join(root, 'extension'));
 const hostVersion = readFileSync(join(root, 'host', 'main.go'), 'utf8').match(/const version = "([^"]+)"/)?.[1] || '?';
+// Версии ядер — из tools/cores.json (единственное место, где они записаны): после обновления ядер
+// проверка диагностики не должна ждать прежние.
+const coreVersion = (name) => JSON.parse(readFileSync(join(root, 'tools', 'cores.json'), 'utf8')).cores.find((c) => c.name === name)?.version || '?';
+const singboxVersion = coreVersion('sing-box');
+const xrayVersion = coreVersion('Xray-core');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const FLUSH_WAIT = 6500; // дольше, чем автосбор «доменов сайта» ждёт перед записью (до 5 с)
 const work = mkdtempSync(join(tmpdir(), 'waysplit-check-'));
@@ -77,10 +85,16 @@ const RU_SITE = 'gorod-primer.ru'; // вымышленный российски�
 const SLOW_CHUNKS = 48; // /slow — «большой файл»: кусок 64 КБ каждые 250 мс, всего 12 с
 const SLOW_CHUNK = 64 * 1024;
 
+// directHits — запросы, пришедшие на сайт DIRECT (127.0.0.3), то есть мимо VPN: имя сайта и время.
+// directCount(имя, с какого времени) — сколько их было: проверки «напрямую ничего не ушло».
+const directHits = [];
+const directCount = (host, since = 0) => directHits.filter((h) => h.host === host && h.at >= since).length;
+
 // Сайт отвечает своей буквой — по ней видно маршрут. /page — страница, которая тянет данные
 // с других доменов (PAGE_HOSTS) и показывает, какой сайт ответил; /slow — долгая загрузка.
 async function startSite(host, port, letter) {
   const site = http.createServer((req, res) => {
+    if (letter === 'DIRECT') directHits.push({ host: String(req.headers.host || '').replace(/:\d+$/, ''), at: Date.now() });
     res.setHeader('Access-Control-Allow-Origin', '*');
     if (req.url.startsWith('/page')) {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -204,6 +218,56 @@ async function startVpnServer(uuid) {
   for (let i = 0; i < 100 && !log.includes('sing-box started'); i++) await sleep(50);
   if (!log.includes('sing-box started')) throw new Error(`тестовый сервер не запустился:\n${log}`);
   return { pa, pb };
+}
+
+// startRelay — посредник «плохая сеть» между ядром и тестовым сервером (режим «Авто», версия 1.4.0):
+// pass — пропускать; delay — пропускать, задерживая каждый кусок данных на delay мс; hang — принимать
+// соединение и молчать; close — принимать и сразу закрывать; refuse — не принимать (порт закрыт).
+// При смене режима открытые соединения рвутся. Считает байты в обе стороны.
+async function startRelay(target) {
+  const r = { mode: 'pass', delay: 0, up: 0, down: 0, socks: new Set() };
+  const onConn = (c) => {
+    r.socks.add(c);
+    c.on('error', () => {});
+    c.on('close', () => r.socks.delete(c));
+    if (r.mode === 'close') return c.destroy();
+    if (r.mode === 'hang') return undefined;
+    const s = net.connect(target, '127.0.0.1');
+    r.socks.add(s);
+    // Закрыть другую сторону — после задержки: иначе задержанные куски ответа пропадут.
+    const later = (fn) => (r.delay ? setTimeout(fn, r.delay + 5) : fn());
+    s.on('error', () => later(() => c.destroy()));
+    s.on('close', () => {
+      r.socks.delete(s);
+      later(() => c.destroy());
+    });
+    c.on('close', () => later(() => s.destroy()));
+    const pipe = (from, to, key) => from.on('data', (d) => {
+      r[key] += d.length;
+      if (r.delay) setTimeout(() => to.destroyed || to.write(d), r.delay);
+      else to.write(d);
+    });
+    pipe(c, s, 'up');
+    pipe(s, c, 'down');
+    return undefined;
+  };
+  let server = net.createServer(onConn);
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  r.port = server.address().port;
+  cleanup.push(() => server.close());
+  r.set = async (mode, delay = 0) => {
+    for (const s of r.socks) s.destroy();
+    r.socks.clear();
+    if (mode === 'refuse' && r.mode !== 'refuse') await new Promise((ok) => server.close(() => ok()));
+    if (mode !== 'refuse' && r.mode === 'refuse') {
+      server = net.createServer(onConn);
+      await new Promise((ok) => server.listen(r.port, '127.0.0.1', ok));
+      cleanup.push(() => server.close());
+    }
+    r.mode = mode;
+    r.delay = mode === 'delay' ? delay : 0;
+  };
+  return r;
 }
 
 // startXrayServer — тестовый сервер VLESS + XHTTP на Xray (этап 8): target.test и other.test
@@ -727,6 +791,11 @@ try {
     ui: chrome.i18n.getUILanguage(), html: document.documentElement.lang, home: document.querySelector('.tabbar .tab[data-tab="home"]').textContent.trim() }))()`);
   check(lang0.setting === 'auto' && /^ru/.test(lang0.ui) && lang0.html === 'ru' && lang0.home === 'Главная',
     `новая установка: язык «как в Chrome» (${lang0.setting}), Chrome — ${lang0.ui}, окно по-русски (lang=${lang0.html}, «${lang0.home}»)`);
+  // Авто (версия 1.4.0): у новой установки включён. Дальше проверка идёт с ручным выбором сервера, Авто —
+  // своим разделом (перед обновлением из магазина).
+  const auto0 = (await popup.eval(js.local)).autoServer;
+  const autoOff0 = await popup.eval(js.message({ type: 'setAuto', on: false }));
+  check(auto0 === true && autoOff0?.ok && (await popup.eval(js.local)).autoServer === false, `новая установка: Авто включён (${auto0}); дальше — ручной выбор`);
   if (shotsDir) await popup.shot(join(shotsDir, 'popup-empty.png'), 'light');
   const welcome = (await chrome.send('Target.getTargets')).targetInfos.find((t) => t.url.endsWith('/welcome/welcome.html'));
   check(!!welcome, 'при установке открылась страница «Начало работы»');
@@ -999,7 +1068,7 @@ try {
   check(site.vpn && /^Правила нет/.test(site.why) && !site.remove, `«Убрать правило»: ${site.why}`);
   // Тот же замер у сайта без правила (пояснение — в одну строку) и при выключенном VPN.
   fit = await homeFit(['on', 'warn']);
-  check(fits(fit) && fit.why === 'Правила нет — как у остальных сайтов: через VPN' && fit.links.join() === 'Домены этой вкладки',
+  check(fits(fit) && fit.why.replace(/ /g, ' ') ==='Правила нет — как у остальных сайтов: через VPN' && fit.links.join() === 'Домены этой вкладки',
     `окно ${fit.win}, VPN включён, у сайта нет правила («${fit.why}»): ${fitText(fit)}`);
   await popup.eval(js.message({ type: 'toggle', enabled: false }));
   fit = await homeFit(['off']);
@@ -1052,6 +1121,44 @@ try {
 
   st = await popup.eval(js.power(['rules', 'off', 'error']));
   check(st.state === 'rules', `VPN выключен, правила работают: [${st.state}] ${st.status} — ${st.detail}`);
+  // Защита WebRTC в режиме «только правила» (аудит № 6, решение автора) — по вложенной галочке «И когда
+  // работают только правила», изначально выключенной: политика одна на весь Chrome, звонки на сайтах без
+  // VPN с ней хуже. Галочка недоступна, пока выключена сама «Защита WebRTC», и при этом сохраняется.
+  const rtcRulesOff = await popup.eval(js.webrtc);
+  check(rtcRulesOff.value === 'default',
+    `VPN выключен, правило «через VPN» работает, галочка «И когда работают только правила» не стоит — защита WebRTC не ставится: ${rtcRulesOff.value} (${rtcRulesOff.level})`);
+  const nested = await opts.eval(`(async () => { ${wait}
+    tab('settings');
+    await wait(() => $('webrtcRules'), 5000);
+    const r = { name: $('webrtcRules').closest('label').textContent.replace(/\\s+/g, ' ').trim(), checked: $('webrtcRules').checked, disabled: $('webrtcRules').disabled };
+    $('webrtcRules').click();
+    await sleep(800);
+    $('webrtcProtection').click();
+    await sleep(300);
+    r.offDisabled = $('webrtcRules').disabled;
+    r.offChecked = $('webrtcRules').checked;
+    $('webrtcProtection').click();
+    await sleep(800);
+    r.onDisabled = $('webrtcRules').disabled;
+    r.saved = (await chrome.storage.local.get('settings')).settings.webrtcRules;
+    return r; })()`);
+  check(!nested.checked && !nested.disabled && nested.offDisabled && nested.offChecked && !nested.onDisabled && nested.saved === true
+    && /^И когда работают только правила Сайты из правил «через VPN» не узнают настоящий IP\. Звонки на остальных сайтах могут работать хуже$/.test(nested.name),
+  `настройки: вложенная галочка «${nested.name}» — изначально снята; пока «Защита WebRTC» выключена, она недоступна и галочку хранит`);
+  let rtcRules = null;
+  for (let i = 0; i < 30 && rtcRules?.value !== 'disable_non_proxied_udp'; i++) {
+    rtcRules = await popup.eval(js.webrtc);
+    if (rtcRules.value !== 'disable_non_proxied_udp') await sleep(100);
+  }
+  check(rtcRules.value === 'disable_non_proxied_udp' && rtcRules.level === 'controlled_by_this_extension',
+    `галочку поставили — защита WebRTC стоит и в режиме «только правила»: ${rtcRules.value} (${rtcRules.level})`);
+  await opts.eval(js.message({ type: 'setSetting', key: 'webrtcRules', value: false })); // дальше — как у людей по умолчанию
+  let rtcRulesBack = null;
+  for (let i = 0; i < 30 && rtcRulesBack?.value !== 'default'; i++) {
+    rtcRulesBack = await popup.eval(js.webrtc);
+    if (rtcRulesBack.value !== 'default') await sleep(100);
+  }
+  check(rtcRulesBack.value === 'default', `галочку сняли — защита WebRTC в режиме «только правила» снята: ${rtcRulesBack.value}`);
   if (shotsDir) await popup.shot(join(shotsDir, 'popup-rules.png'), 'light');
   [text] = await readUntil(tab, otherUrl, 'Waysplit-OK B');
   check(text === 'Waysplit-OK B', `при выключенном VPN правило «через VPN» работает: other.test через B («${text}»)`);
@@ -1061,6 +1168,9 @@ try {
   [text] = await readUntil(tab, otherUrl, 'Waysplit-OK DIRECT');
   check(text === 'Waysplit-OK DIRECT', `«Правила работают, когда VPN выключен» сняли в меню «⋯» правил — other.test напрямую («${text}»)`);
   check(await waitPort(srvB.localPort, false, 5000), 'ядро остановлено: правил «через VPN» больше нет в работе');
+  const rtcNoRules = await popup.eval(js.webrtc);
+  check(rtcNoRules.value === 'default' && rtcNoRules.level === 'controllable_by_this_extension',
+    `правил «через VPN» в работе нет — защита WebRTC снята, как было: ${rtcNoRules.value} (${rtcNoRules.level})`);
   // «Этот сайт», когда правило не действует: флаг сервера из правила приглушён, в жёлтой строке «Включить».
   await popup.inject(`chrome.tabs.query = async () => [{ id: -1, url: ${JSON.stringify(otherUrl)} }];`);
   await popup.goto(`chrome-extension://${id}/popup/popup.html`);
@@ -1262,6 +1372,43 @@ try {
   await opts.eval(js.message({ type: 'remove', id: dead.id }));
   [text] = await readUntil(tab, target, 'Waysplit-OK A', 10000);
   check(text === 'Waysplit-OK A', `недоступный сервер убран, снова сервер A («${text}»)`);
+
+  // VPN включён, а текущего сервера нет (удалили последний, подписка опустела; аудит № 2), стоит «Не
+  // открывать сайт»: PAC не снимается, а блокирует — на порт сразу за диапазоном портов серверов.
+  // Серверы A и B нужны дальше, поэтому «сервера нет» — текущий сервер убран из хранилища; reconcile
+  // будит команда настройки (то же значение).
+  const noSrvSince = Date.now();
+  const noSrvPort = blockPort((await popup.eval(js.local)).settings?.portRangeStart ?? DEFAULT_SETTINGS.portRangeStart);
+  await popup.eval(`chrome.storage.local.set({ currentServerId: null })`);
+  await opts.eval(js.message({ type: 'setSetting', key: 'onFailure', value: 'block' }));
+  let noSrv = null;
+  for (let i = 0; i < 50 && noSrv?.state !== 'no_server'; i++) {
+    noSrv = await popup.eval(js.status);
+    if (noSrv?.state !== 'no_server') await sleep(100);
+  }
+  const noSrvPac = await popup.eval(js.pac);
+  const noSrvErr = await tab.goto(target);
+  [text] = await readUntil(tab, target, 'Waysplit-OK', 3000);
+  const noSrvDirect = directCount('target.test', noSrvSince);
+  check(noSrv?.state === 'no_server' && noSrvPac.includes(`var DEFAULT = "SOCKS5 127.0.0.1:${noSrvPort}";`) && noSrvErr !== '' && text === '' && noSrvDirect === 0,
+    `VPN включён, сервера нет, «Не открывать сайт»: PAC блокирует (порт ${noSrvPort}), target.test не открылся ни через VPN, ни напрямую (${noSrvErr}; запросов на DIRECT: ${noSrvDirect})`);
+  const noSrvView = await popup.eval(`(async () => { ${wait}
+    tab('home');
+    await wait(() => $('detail').textContent.startsWith('Сайты не открываются'), 5000);
+    return { status: $('status').textContent, detail: $('detail').textContent, led: $('ledLabel').textContent, title: await chrome.action.getTitle({}) }; })()`);
+  check(noSrvView.detail === 'Сайты не открываются. Добавьте сервер или выключите VPN' && noSrvView.title === 'Waysplit: нет сервера, сайты не открываются' && noSrvView.led === 'ошибка',
+    `Главная: «${noSrvView.status}», «${noSrvView.detail}», лампочка «${noSrvView.led}»; значок: «${noSrvView.title}»`);
+  // То же при «Открыть без VPN» (STYLE.md): тоже ошибка, сайты открываются без VPN.
+  await opts.eval(js.message({ type: 'setSetting', key: 'onFailure', value: 'direct' }));
+  const noSrvDirect2 = await popup.eval(`(async () => { ${wait}
+    await wait(() => $('detail').textContent.startsWith('Сайты открываются без VPN'), 5000);
+    return { detail: $('detail').textContent, led: $('ledLabel').textContent, title: await chrome.action.getTitle({}) }; })()`);
+  check(noSrvDirect2.detail.replace(/ /g, ' ') === 'Сайты открываются без VPN. Добавьте сервер' && noSrvDirect2.led === 'ошибка' && noSrvDirect2.title === 'Waysplit: нет сервера, сайты открываются без VPN',
+    `«Открыть без VPN», сервера нет: «${noSrvDirect2.detail}», лампочка «${noSrvDirect2.led}»; значок: «${noSrvDirect2.title}»`);
+  await opts.eval(js.message({ type: 'setSetting', key: 'onFailure', value: 'block' }));
+  await popup.eval(js.message({ type: 'select', id: srvA.id }));
+  [text] = await readUntil(tab, target, 'Waysplit-OK A', 10000);
+  check(text === 'Waysplit-OK A', `сервер снова выбран — target.test через A («${text}»)`);
 
   // Настройки: тема нового окна — своя настройка (themeLcd), изначально тёмная, и при светлой теме системы.
   await popup.scheme('light');
@@ -1513,6 +1660,36 @@ try {
     && /127\.0\.0\.1:\d+\/…/.test(subI.facts) && !/SECRET/.test(subI.head + subI.facts),
     `подписка: ${subI.head.replace(/\s+/g, ' ')}; адрес — ${subI.facts.match(/http\S+/)?.[0]}`);
   if (shotsDir) await opts.shot(join(shotsDir, 'options-servers.png'), 'light');
+  // «Скопировать адрес» подписки (версия 1.4.0): в буфере — полный адрес, на экране он скрыт.
+  await chrome.send('Browser.grantPermissions', { origin: `chrome-extension://${id}`, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+  await opts.focused();
+  const fullSubUrl = (await opts.eval(js.local)).subscriptions.find((x) => x.name === 'Тестовая подписка')?.url || '';
+  const subBlockJs = `[...document.querySelectorAll('#srvGroups .sub-block')].find((b) => b.querySelector('.sub-name').textContent.includes('Тестовая подписка'))`;
+  const copyScreen = await opts.eval(`(async () => { ${wait}
+    tab('servers');
+    await navigator.clipboard.writeText('');
+    clearToast();
+    await wait(() => ${subBlockJs});
+    ${subBlockJs}.querySelector('.sub-open').click();
+    await wait(() => document.querySelector('.screens .screen .copy-url'));
+    const shown = $('subFacts').innerText;
+    document.querySelector('.screens .screen .copy-url').click();
+    await wait(() => toastText());
+    const r = { shown, toast: toastText(), clip: await navigator.clipboard.readText() };
+    document.querySelector('.screens .screen .back-key').click();
+    return r; })()`);
+  const copiedText = 'Адрес подписки скопирован. В нём ваш личный ключ: не пересылайте его чужим.';
+  check(copyScreen.clip === fullSubUrl && /SECRET-TOKEN/.test(copyScreen.clip) && !/SECRET/.test(copyScreen.shown) && /Скопировать адрес/.test(copyScreen.shown) && copyScreen.toast === copiedText,
+    `экран подписки, «Скопировать адрес»: в буфере полный адрес (${copyScreen.clip.length} знаков, с ключом), на экране он скрыт; внизу — «${copyScreen.toast}»`);
+  const copyMenu = await opts.eval(`(async () => { ${wait}
+    tab('servers');
+    await navigator.clipboard.writeText('');
+    clearToast();
+    await menuItem(${subBlockJs}.querySelector('[data-action="subMore"]'), 'Скопировать адрес');
+    await wait(() => toastText());
+    return { toast: toastText(), clip: await navigator.clipboard.readText(), shown: ${subBlockJs}.innerText }; })()`);
+  check(copyMenu.clip === fullSubUrl && !/SECRET/.test(copyMenu.shown) && copyMenu.toast === copiedText,
+    `меню подписки, «Скопировать адрес»: в буфере полный адрес, на вкладке «Серверы» его нет; внизу — «${copyMenu.toast}»`);
   const sc = await opts.eval(js.subCheck);
   check(/^Проверка подписки \(адрес скрыт\)/.test(sc.report) && /Waysplit сейчас — 2 \(base64 со ссылками; запустим 2\)/.test(sc.report)
     && /v2rayN 7\.25\.6 — 200, веб-страница/.test(sc.report) && /Заголовки устройства \(x-hwid и др\.\) не отправлялись/.test(sc.report)
@@ -1560,8 +1737,8 @@ try {
   // Версия компаньона — именно из строки «Компаньон»: у расширения версия та же, и поиск по всему
   // тексту нашёл бы её в строке «Расширение», даже если компаньон ответил другой.
   const hostLine = diag.facts.match(/Компаньон\s+([^\n]*)/)?.[1] || '';
-  check(hostLine === hostVersion && /1\.14\.4/.test(diag.facts) && /Xray\s*\d+\.\d+\.\d+/.test(diag.facts) && /запуск из Chrome/.test(diag.hostLog),
-    `диагностика: версия компаньона — «${hostLine}» (в host/main.go — ${hostVersion}), версии sing-box и Xray, журнал компаньона`);
+  check(hostLine === hostVersion && diag.facts.includes(singboxVersion) && diag.facts.includes(xrayVersion) && /запуск из Chrome/.test(diag.hostLog),
+    `диагностика: версия компаньона — «${hostLine}» (в host/main.go — ${hostVersion}), sing-box ${singboxVersion} и Xray ${xrayVersion} (tools/cores.json), журнал компаньона`);
   check(!/SECRET-TOKEN|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(diag.hostLog + diag.events), 'в журналах нет uuid и адреса подписки');
   const coreLine = diag.facts.match(/Ядро sing-box\s+([^\n]*)/)?.[1] || '';
   check(/^работает, PID \d+, (меньше минуты|\d+ мин|\d+ ч \d+ мин), портов [1-9]\d*$/.test(coreLine) && !/NaN/.test(diag.facts) && /ID [a-p]{32}/.test(diag.facts),
@@ -1716,6 +1893,338 @@ try {
   check(ruleX?.ok && text === 'Waysplit-OK X', `правило «other.test через сервер XHTTP» — Xray поднялся ради правила («${text}»)`);
   [text] = await readUntil(tab, target, `Waysplit-OK ${letter}`, 5000);
   check(text === `Waysplit-OK ${letter}`, `остальные сайты — через текущий сервер sing-box («${text}»)`);
+
+  // --- режим «Авто» (версия 1.4.0, SPEC-AUTO.md) ---
+  // Свои серверы через посредников «плохая сеть» (startRelay): Авто-1 и Авто-2 — sing-box (сайты A и B),
+  // Авто-X — XHTTP через Xray (сайт X). Интервалы Авто укорочены крючком waysplitAuto.tune до секунд,
+  // замер Авто идёт на тестовый сайт: проверка не зависит от интернета.
+  // wake — страница расширения, через которую будится фон (после перезапуска расширения окна прежние закрыты).
+  const swEval = async (expression, wake = popup) => {
+    await wake.eval(js.status); // разбудить фон, если он спит
+    const w = (await chrome.send('Target.getTargets')).targetInfos.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${id}/`));
+    if (!w) throw new Error('фон расширения не найден');
+    const { sessionId } = await chrome.send('Target.attachToTarget', { targetId: w.targetId, flatten: true });
+    try {
+      const r = await chrome.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+      if (r.exceptionDetails) throw new Error(`в фоне: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+      return r.result.value;
+    } finally {
+      await chrome.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+    }
+  };
+  const autoState = () => swEval('waysplitAuto.state()');
+  // until — ждать, пока условие над хранилищем и состоянием Авто не станет верным (или ms).
+  const until = async (f, ms) => {
+    const t0 = Date.now();
+    let s = {};
+    while (Date.now() - t0 < ms) {
+      s = { local: await popup.eval(js.local), status: await popup.eval(js.status), auto: await autoState() };
+      if (f(s)) return { ...s, ok: true, ms: Date.now() - t0 };
+      await sleep(250);
+    }
+    return { ...s, ok: false, ms: Date.now() - t0 };
+  };
+  const relay1 = await startRelay(pa);
+  const relay2 = await startRelay(pb);
+  const relayX = await startRelay(xPort);
+  for (const [n, p, q] of [['Авто-1', relay1.port, 'type=tcp&security=none'], ['Авто-2', relay2.port, 'type=tcp&security=none'], ['Авто-X', relayX.port, 'type=xhttp&path=%2Fxh&security=none']]) {
+    const r = await popup.eval(js.add(`vless://${uuid}@127.0.0.1:${p}?${q}#${encodeURIComponent(n)}`));
+    if (!/^Добавлено 1/.test(r)) throw new Error(`не добавился ${n}: ${r}`);
+  }
+  local = await popup.eval(js.local);
+  const [a1, a2, ax] = ['Авто-1', 'Авто-2', 'Авто-X'].map((n) => local.servers.find((s) => s.name === n));
+  check(!!(a1 && a2 && ax) && ax.core === 'xray', 'для Авто добавлены свои серверы через посредников «плохая сеть»: Авто-1, Авто-2 (sing-box), Авто-X (Xray)');
+  const rulesAuto0 = local.rules.map((r) => `${r.domain}:${r.serverId || ''}`).join(',');
+  const favBefore = local.favorites;
+
+  // Сигнал Chrome об ошибке прокси (поправка автора 1): приходит ли chrome.proxy.onProxyError, когда ядро
+  // живо, а сервер за ним пропал, — у sing-box и у Xray, при трёх видах беды: порт сервера закрыт,
+  // сервер принимает соединение и сразу закрывает, принимает и молчит.
+  const signals = [];
+  const failureWas = local.settings.onFailure;
+  await popup.eval(js.message({ type: 'setSetting', key: 'onFailure', value: 'block' })); // без «напрямую»: видно, что сайт не открылся
+  await swEval(`(globalThis.__pe = [], globalThis.__peOn || (globalThis.__peOn = true, chrome.proxy.onProxyError.addListener((d) => globalThis.__pe.push(d.error))), 'ok')`);
+  for (const [srv, rel, core, want] of [[a1, relay1, 'sing-box', 'A'], [ax, relayX, 'Xray', 'X']]) {
+    await popup.eval(js.message({ type: 'select', id: srv.id }));
+    [text] = await readUntil(tab, target, `Waysplit-OK ${want}`, 10000);
+    for (const mode of ['refuse', 'close', 'hang']) {
+      await rel.set(mode);
+      await swEval('(globalThis.__pe = [], 1)');
+      const err = await Promise.race([tab.goto(`${target}?signal=${core}-${mode}-${Date.now()}`), sleep(15000).then(() => 'страница ждёт ответа 15 с')]);
+      await sleep(1000);
+      const got = [...new Set(await swEval('globalThis.__pe'))];
+      signals.push({ core, mode, err: err || 'открылась', proxyError: got.join(', ') || 'нет' });
+    }
+    await rel.set('pass');
+    [text] = await readUntil(tab, target, `Waysplit-OK ${want}`, 10000);
+  }
+  await popup.eval(js.message({ type: 'setSetting', key: 'onFailure', value: failureWas }));
+  console.log('   сигнал Chrome при пропавшем сервере:');
+  for (const s of signals) console.log(`     ${s.core}, ${{ refuse: 'порт закрыт', close: 'соединение закрывается', hang: 'сервер молчит' }[s.mode]}: страница — ${s.err}; onProxyError — ${s.proxyError}`);
+  check(signals.length === 6, `сигнал Chrome проверен у sing-box и Xray (${signals.filter((s) => s.proxyError !== 'нет').length} из 6 случаев с onProxyError)`);
+
+  // Кандидаты — избранные Авто-1 и Авто-2; остальные серверы — запасной круг.
+  for (const s of local.servers) await popup.eval(js.message({ type: 'setFavorite', id: s.id, on: s.id === a1.id || s.id === a2.id }));
+  const TUNE = { url: `http://target.test:${sitePort}/`, timeoutMs: 4000, checkMs: 3000, recheckMs: 1500, signalGapMs: 1000, raceWaitMs: 800, raceMaxMs: 2500,
+    startWindowMs: 4000, roundMs: 120000, compareMs: 30000, fastCompareMs: 2000, calmMs: 4000, holdMs: 12000, noReturnMs: 12000, ignoreAfterCoreMs: 1000, nobodyFullMs: 20000 };
+  await relay2.set('delay', 150); // Авто-2 медленнее — Авто выберет Авто-1
+  const autoDefaults = await swEval('waysplitAuto.tune({})');
+  await swEval(`waysplitAuto.tune(${JSON.stringify(TUNE)})`);
+  const onAuto = await popup.eval(js.message({ type: 'setAuto', on: true }));
+  let au = await until((s) => s.auto.view?.phase === 'watch' && s.local.currentServerId === a1.id, 15000);
+  check(onAuto?.ok && au.ok && au.local.autoServer === true && au.auto.running,
+    `строка «Авто»: Авто включён и выбрал самый быстрый из избранных — Авто-1 (Авто-2 задержан посредником), за ${(au.ms / 1000).toFixed(1)} с`);
+  [text] = await readUntil(tab, target, 'Waysplit-OK A', 10000);
+  check(text === 'Waysplit-OK A', `сайты идут через выбор Авто («${text}»)`);
+
+  // Пропал: Авто-1 молчит — Авто переходит на Авто-2 с причиной «не отвечал».
+  await relay2.set('pass');
+  await relay1.set('hang');
+  au = await until((s) => s.local.currentServerId === a2.id, 30000);
+  check(au.ok && au.status.autoNote?.reason === 'gone' && au.status.autoNote.from === 'Авто-1' && au.status.autoNote.to === 'Авто-2',
+    `Авто-1 замолчал — Авто перешёл на Авто-2 за ${(au.ms / 1000).toFixed(1)} с, сообщение: ${JSON.stringify(au.status.autoNote)}`);
+  [text] = await readUntil(tab, target, 'Waysplit-OK B', 10000);
+  check(text === 'Waysplit-OK B', `после перехода сайты идут через Авто-2 («${text}»)`);
+  // Окно: метка «Авто» перед именем, сообщение о смене под крупной надписью, строка «Авто» в выборе сервера.
+  await popup.goto(`chrome-extension://${id}/popup/popup.html`);
+  const homeAuto = await popup.eval(`(async () => { ${wait}
+    tab('home');
+    await wait(() => !$('srvAuto').hidden && $('srvName').textContent === 'Авто-2', 5000);
+    return { tag: $('srvAuto').hidden ? '' : $('srvAuto').textContent, name: $('srvName').textContent, detail: $('detail').textContent, aria: $('serverRow').getAttribute('aria-label') }; })()`);
+  check(homeAuto.tag === 'Авто' && homeAuto.name === 'Авто-2' && homeAuto.detail === 'Авто перешёл на сервер\u00a0Авто-2: сервер\u00a0Авто-1 не отвечал'
+    && /^Сервер: Авто, сейчас Авто-2, задержка \d+ мс\. Выбрать другой$/.test(homeAuto.aria),
+  `Главная: метка «${homeAuto.tag}» перед «${homeAuto.name}», под крупной надписью — «${homeAuto.detail}»; для чтения с экрана — «${homeAuto.aria}»`);
+  const pickAuto = await popup.eval(`(async () => { ${wait}
+    tab('home');
+    $('serverRow').click();
+    await wait(() => document.querySelector('.screens .screen li.srv'), 3000);
+    const first = document.querySelector('.screens .screen li.srv');
+    const row = [...document.querySelectorAll('.screens .screen li.srv')].find((li) => li.querySelector('.srv-name')?.textContent === 'Авто-2');
+    const r = { first: first.querySelector('.srv-name').textContent, firstSel: first.getAttribute('aria-selected'), sub: first.querySelector('.srv-meta').textContent,
+      tag: row?.querySelector('.srv-meta .tag')?.textContent, rowSel: row?.getAttribute('aria-selected') };
+    document.querySelector('.screens .screen .back-key').click();
+    return r; })()`);
+  check(pickAuto.first === 'Авто' && pickAuto.firstSel === 'true' && /^сейчас Авто-2 · \d+ мс$/.test(pickAuto.sub) && pickAuto.tag === 'Авто' && pickAuto.rowSel === 'false',
+    `выбор сервера: первая строка «${pickAuto.first}» залита, подпись «${pickAuto.sub}»; у Авто-2 метка «${pickAuto.tag}», строка не залита`);
+
+  // Запрет возврата и «лагает»: Авто-1 ожил и быстрее, Авто-2 стал медленным. Пока идёт запрет
+  // возврата, Авто остаётся; потом — 3 сравнения подряд и переход с причиной «работал медленно».
+  await relay1.set('pass');
+  await relay2.set('delay', 250); // замер через Авто-2 — около полсекунды, против нескольких миллисекунд у Авто-1
+  await sleep(6000);
+  local = await popup.eval(js.local);
+  check(local.currentServerId === a2.id, 'на брошенный Авто-1 Авто не возвращается, пока идёт запрет возврата');
+  au = await until((s) => s.local.currentServerId === a1.id, 45000);
+  check(au.ok && au.status.autoNote?.reason === 'slow' && au.status.autoNote.from === 'Авто-2',
+    `Авто-2 стал медленным — после запрета возврата и паузы Авто перешёл на Авто-1 с причиной «работал медленно» (${(au.ms / 1000).toFixed(1)} с)`);
+  await relay2.set('pass');
+
+  // Ни один сервер не ответил (сеть компьютера): все замеры молчат — перехода нет, Главная скажет
+  // «Ни один сервер не ответил»; сеть вернулась — Авто на прежнем сервере.
+  await swEval(`waysplitAuto.tune({ url: 'http://nowhere.test:1/' })`);
+  au = await until((s) => s.auto.view?.phase === 'nobody', 30000);
+  check(au.ok && au.local.currentServerId === a1.id, `все замеры молчат — «ни один сервер не ответил» (${(au.ms / 1000).toFixed(1)} с), сервер прежний`);
+  const nobodyHome = await popup.eval(`(async () => { ${wait}
+    tab('home');
+    await wait(() => $('status').dataset.state === 'warn', 5000);
+    return { status: $('status').textContent, detail: $('detail').textContent }; })()`);
+  check(nobodyHome.status === 'Нет ответа' && nobodyHome.detail === 'Ни один сервер не ответил. Проверьте интернет. Сайты пока не открываются.',
+    `Главная: «${nobodyHome.status}», «${nobodyHome.detail}» — без совета выбрать другой сервер`);
+  await swEval(`waysplitAuto.tune({ url: ${JSON.stringify(TUNE.url)} })`);
+  au = await until((s) => s.auto.view?.phase === 'watch', 20000);
+  check(au.ok && au.local.currentServerId === a1.id && !Object.keys(au.auto.mem.left).includes(a1.id), 'сеть вернулась — Авто на прежнем сервере, он не считается брошенным');
+
+  // Избранные молчат, другие отвечают — переход на запасной круг с причиной «избранные не отвечали».
+  await sleep(TUNE.holdMs);
+  await relay1.set('hang');
+  await relay2.set('hang');
+  au = await until((s) => ![a1.id, a2.id].includes(s.local.currentServerId), 40000);
+  const fallback = au.local.servers?.find((s) => s.id === au.local.currentServerId);
+  check(au.ok && au.status.autoNote?.reason === 'favorites', `оба избранных молчат — Авто перешёл на «${fallback?.name}» с причиной «избранные не отвечали» (${(au.ms / 1000).toFixed(1)} с)`);
+  await relay1.set('pass');
+  await relay2.set('pass');
+  await sleep(8000);
+  local = await popup.eval(js.local);
+  check(local.currentServerId === fallback?.id, 'избранные ожили, а Авто остаётся на запасном, пока тот работает (ответ автора 1)');
+  check(local.rules.map((r) => `${r.domain}:${r.serverId || ''}`).join(',') === rulesAuto0, 'правила со своим сервером Авто не трогал');
+
+  // Правила при выключенном VPN: Авто работает, если правило «через VPN» идёт через текущий сервер.
+  const followRule = await popup.eval(js.message({ type: 'addRules', domains: ['follow.test'], action: 'proxy' }));
+  await popup.eval(js.message({ type: 'setSetting', key: 'rulesWhenOff', value: true }));
+  st = await popup.eval(js.power(['rules']));
+  au = await until((s) => s.auto.running, 5000);
+  check(followRule?.ok && st.state === 'rules' && au.ok, `VPN выключен, правило follow.test идёт через текущий сервер — Авто работает (${st.state})`);
+  st = await popup.eval(js.power(['on', 'warn', 'error']));
+  check(st.state === 'on', `VPN снова включён: ${st.status}`);
+
+  // «Самый быстрый» в режиме Авто оставляет Авто; выбор сервера выключает его; копия переносит Авто.
+  const fastAuto = await popup.eval(js.message({ type: 'fastest' }));
+  local = await popup.eval(js.local);
+  const backupOn = (await popup.eval(js.message({ type: 'exportBackup' })))?.result?.autoServer;
+  check(fastAuto?.ok && fastAuto.result.auto === true && local.autoServer === true && backupOn === true,
+    `«Самый быстрый» в режиме Авто: «${local.servers.find((s) => s.id === fastAuto?.result?.id)?.name}», Авто остался включённым; в резервной копии Авто включён`);
+  // Выбор сервера вручную в окне (на экране выбора сервера) выключает Авто, внизу — «Авто выключен».
+  await popup.goto(`chrome-extension://${id}/popup/popup.html`);
+  const manualPick = await popup.eval(js.pick(other.name.replace(/^\S+\s/, '')));
+  const manualToast = await popup.eval(`(async () => { ${wait} await wait(() => toastText(), 3000); return toastText(); })()`);
+  au = await until((s) => !s.auto.running, 5000);
+  check(manualPick === 'выбран' && au.ok && au.local.autoServer === false && au.local.currentServerId === other.id && manualToast === 'Авто выключен: сервер выбран вручную',
+    `выбор сервера вручную выключил Авто, внизу — «${manualToast}»`);
+
+  // Вернуть всё как было: свои серверы Авто убрать, правило убрать, избранное и числа — прежние.
+  await swEval(`waysplitAuto.tune(${JSON.stringify(autoDefaults)})`);
+  const fr = (await popup.eval(js.local)).rules.find((r) => r.domain === 'follow.test');
+  if (fr) await popup.eval(js.message({ type: 'removeRules', ids: [fr.id] }));
+  for (const s of [a1, a2, ax]) await popup.eval(js.message({ type: 'remove', id: s.id }));
+  const keys = new Set(favBefore);
+  for (const s of (await popup.eval(js.local)).servers) await popup.eval(js.message({ type: 'setFavorite', id: s.id, on: keys.has(s.key) }));
+  [text] = await readUntil(tab, target, `Waysplit-OK ${letter}`, 10000);
+  check(text === `Waysplit-OK ${letter}` && (await popup.eval(js.local)).servers.length === 2, `всё как до проверки Авто: сервер «${other.name}», сайт — «${text}»`);
+  // Перезапуск ради обновления (ниже) идёт с включённым Авто: единственный кандидат — текущий сервер,
+  // после перезапуска он должен остаться, а Авто — включённым.
+  for (const s of (await popup.eval(js.local)).servers) await popup.eval(js.message({ type: 'setFavorite', id: s.id, on: s.id === other.id }));
+  // Переключатель «Авто» на корпусе (STYLE.md, «Переключатель Авто на корпусе»): справа от клавиши
+  // питания, с подписью. Нажатие включает Авто — на Главной метка «Авто»; второе нажатие выключает, сервер
+  // остаётся. Кандидат один — текущий сервер, поэтому Авто его не меняет.
+  const autoKey = await popup.eval(`(async () => { ${wait}
+    tab('home');
+    await wait(() => !$('autoKey').disabled, 5000);
+    const k = $('autoKey'), p = $('power').getBoundingClientRect(), r = k.getBoundingClientRect(), tr = k.querySelector('.auto-track').getBoundingClientRect();
+    const box = k.parentElement.getBoundingClientRect(), led = document.querySelector('.led-box').getBoundingClientRect();
+    const before = { checked: k.getAttribute('aria-checked'), role: k.getAttribute('role'), label: k.getAttribute('aria-label'), title: k.title,
+      name: k.querySelector('.auto-name').textContent, sub: k.querySelector('.auto-sub').textContent,
+      right: r.left >= p.right, middle: Math.abs((r.top + r.bottom) / 2 - (p.top + p.bottom) / 2) <= 2, track: Math.round(tr.width) + '×' + Math.round(tr.height),
+      cols: Math.round(led.width) + '/' + Math.round(box.width), centered: Math.abs((p.left + p.right) / 2 - innerWidth / 2) <= 1,
+      oneLine: k.querySelector('.auto-name').getClientRects().length === 1 && k.querySelector('.auto-sub').getClientRects().length === 1 };
+    clearToast();
+    k.click();
+    await wait(() => k.getAttribute('aria-checked') === 'true' && !$('srvAuto').hidden && toastText(), 15000);
+    const on = { checked: k.getAttribute('aria-checked'), tag: $('srvAuto').hidden ? '' : $('srvAuto').textContent, toast: toastText(), stored: (await chrome.storage.local.get('autoServer')).autoServer };
+    clearToast();
+    k.click();
+    await wait(() => k.getAttribute('aria-checked') === 'false' && toastText(), 15000);
+    const off = { checked: k.getAttribute('aria-checked'), tag: $('srvAuto').hidden ? '' : $('srvAuto').textContent, toast: toastText(), local: await chrome.storage.local.get(['autoServer', 'currentServerId']) };
+    return { before, on, off }; })()`);
+  check(autoKey.before.checked === 'false' && autoKey.before.role === 'switch' && autoKey.before.label === 'Автовыбор сервера: Waysplit сам выбирает быстрый сервер'
+    && autoKey.before.title === autoKey.before.label && autoKey.before.name === 'Автовыбор' && autoKey.before.sub === 'сервера' && autoKey.before.right && autoKey.before.middle
+    && autoKey.before.track === '40×22' && autoKey.before.cols === '88/88' && autoKey.before.centered && autoKey.before.oneLine,
+  `переключатель «${autoKey.before.name}» / «${autoKey.before.sub}» справа от клавиши питания, по центру по высоте, бегунок ${autoKey.before.track}; колонки ${autoKey.before.cols}, клавиша питания по центру окна; «${autoKey.before.label}», выключен`);
+  check(autoKey.on.checked === 'true' && autoKey.on.tag === 'Авто' && autoKey.on.stored === true && autoKey.on.toast === 'Авто включён: Waysplit сам выбирает быстрый сервер',
+    `нажали переключатель — Авто включён, на Главной метка «${autoKey.on.tag}», внизу «${autoKey.on.toast}»`);
+  check(autoKey.off.checked === 'false' && autoKey.off.tag === '' && autoKey.off.local.autoServer === false && autoKey.off.local.currentServerId === other.id
+    && autoKey.off.toast.startsWith('Авто выключен: остаётся ') && autoKey.off.toast.endsWith(other.name.replace(/\p{Regional_Indicator}{2}\s*/gu, '').trim()),
+  `второе нажатие — Авто выключен, сервер прежний («${other.name}»), внизу «${autoKey.off.toast}»`);
+  await popup.eval(js.message({ type: 'setAuto', on: true }));
+  au = await until((s) => s.auto.view?.phase === 'watch' && s.local.currentServerId === other.id, 15000);
+  check(au.ok, `Авто включён перед проверкой обновления: кандидат один — «${other.name}»`);
+
+  // --- обновление из магазина без переустановки (версия 1.3.1) ---
+  // Chrome ставит новую версию, только когда расширение простаивает, а соединение с компаньоном держит
+  // фон живым, пока работает VPN или правила. Настоящего обновления из магазина здесь нет (расширение
+  // загружено из папки): обработчик chrome.runtime.onUpdateAvailable вызывается вручную в фоне
+  // (globalThis.waysplitUpdateAvailable), а перезапуск — настоящий chrome.runtime.reload(). После
+  // перезапуска VPN, правила и сервер должны вернуться сами, без окна и без нажатий.
+  // swEval — выполнить в фоне расширения (определена в разделе «Авто»).
+  // Режим разработчика в профиле проверки: расширение здесь распакованное, и без этого режима Chrome
+  // после chrome.runtime.reload() выключает его («unsupported developer extension»). Расширению из
+  // магазина режим разработчика не нужен: там перезапуск ставит новую версию из магазина.
+  const devPage = await chrome.page('chrome://extensions');
+  await sleep(800);
+  const devMode = await devPage.eval(`chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true })
+    .then(() => chrome.developerPrivate.getProfileConfiguration()).then((c) => c.inDeveloperMode)`);
+  await chrome.send('Target.closeTarget', { targetId: devPage.targetId });
+  if (!devMode) throw new Error('не включился режим разработчика в профиле проверки');
+  const extVersion = JSON.parse(readFileSync(join(extDir, 'manifest.json'), 'utf8')).version;
+  const nextVersion = extVersion.replace(/(\d+)$/, (n) => String(Number(n) + 1)); // «в магазине» — следующая
+  const beforeUpd = await popup.eval(js.local);
+  const pidBefore = (await popup.eval(js.status)).pid;
+  await swEval(`waysplitUpdateAvailable({ version: ${JSON.stringify(nextVersion)} }).then(() => 'ok')`);
+  await popup.goto(`chrome-extension://${id}/popup/popup.html`);
+  const updLine = await popup.eval(`(async () => { ${wait}
+    tab('home');
+    await wait(() => !$('update').hidden, 5000);
+    await wait(() => !$('site').hidden, 5000);
+    $('content').scrollTop = 0;
+    const box = $('update'), r = box.getBoundingClientRect(), b = $('updateBtn'), c = $('content');
+    const edge = c.getBoundingClientRect().bottom - parseFloat(getComputedStyle(c).borderBottomWidth); // нижний край видимой части экрана
+    return { shown: !box.hidden, text: $('updateText').textContent, note: box.querySelector('.update-note').textContent, button: b.textContent,
+      win: innerWidth + '×' + innerHeight, site: !$('site').hidden, why: $('siteWhy').textContent, siteBottom: Math.round($('site').getBoundingClientRect().bottom), edge: Math.round(edge),
+      scroll: c.scrollHeight - c.clientHeight, sep: getComputedStyle(box.nextElementSibling).borderTopStyle,
+      ghost: b.classList.contains('ghost'), frame: getComputedStyle(box).borderTopStyle, mark: getComputedStyle(box, '::before').content,
+      inside: r.left >= $('content').getBoundingClientRect().left && r.right <= $('content').getBoundingClientRect().right, session: (await chrome.storage.session.get('update')).update,
+      status: $('status').textContent }; })()`);
+  [text] = await readUntil(tab, target, `Waysplit-OK ${letter}`, 5000);
+  check(updLine.shown && updLine.text === `Вышла версия ${nextVersion}` && updLine.note === 'VPN прервётся на пару секунд' && updLine.button === 'Обновить' && updLine.ghost
+    && updLine.frame === 'dotted' && updLine.mark === 'none' && updLine.inside && updLine.session === nextVersion
+    && updLine.status === 'VPN включён' && text === `Waysplit-OK ${letter}` && (await popup.eval(js.status)).pid === pidBefore,
+  `обновление при включённом VPN: без спроса не перезапускается — на Главной «${updLine.text}», «${updLine.note}» и контурная кнопка «${updLine.button}» в рамке пунктиром, без «!»; VPN работает («${text}»), ядро то же`);
+  check(updLine.win === '400×600' && updLine.site && updLine.siteBottom <= updLine.edge && updLine.sep === 'none',
+    `окно ${updLine.win}, строка об обновлении видна: пунктира под ней нет, блок «Этот сайт» виден целиком («${updLine.why}»; низ блока ${updLine.siteBottom}, край видимой части ${updLine.edge}, прокрутка ${updLine.scroll})`);
+  if (shotsDir) await popup.shot(join(shotsDir, 'popup-update.png'), 'light');
+  // «Обновить»: фон останавливает ядро, закрывает связь с компаньоном и перезапускает расширение.
+  // Окно расширения закрывается вместе с ним. При «Не открывать сайт» прокси и защита WebRTC заранее не
+  // снимаются (аудит № 3): PAC на остановленное ядро сам не пускает сайты мимо VPN. Chrome при
+  // перезапуске сам снимает настройку прокси расширения на 3–6 мс (Chrome 158): запросы, которые в этот
+  // миг ждали прокси, Chrome пересчитывает уже без него. Решение автора: за перезапуск не больше 3
+  // запросов напрямую и ни одного после того, как VPN вернулся. Вкладка на target.test всё это время шлёт запросы к target.test (каждые 30 мс),
+  // сайт DIRECT считает те, что пришли мимо VPN.
+  if ((await popup.eval(js.local)).settings?.onFailure !== 'block') await popup.eval(js.message({ type: 'setSetting', key: 'onFailure', value: 'block' }));
+  check((await popup.eval(js.local)).settings?.onFailure === 'block', 'перед «Обновить» стоит «Не открывать сайт»');
+  await tab.goto(target);
+  await tab.eval(`window.wsHits = []; window.wsLoop = setInterval(() => fetch('/?n=' + Date.now() + '-' + Math.random(), { cache: 'no-store' })
+    .then((r) => r.text(), () => 'ошибка').then((t) => window.wsHits.push({ at: Date.now(), t })), 30); 'ok'`);
+  const swBefore = (await chrome.send('Target.getTargets')).targetInfos.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${id}/`))?.targetId;
+  // Нажатие: верхняя строка сразу «Перезапускаюсь…», кнопка недоступна (до ответа фона, синхронно).
+  const tPress = Date.now();
+  const pressed = await popup.eval(`(() => { document.getElementById('updateBtn').click();
+    return { text: document.getElementById('updateText').textContent, disabled: document.getElementById('updateBtn').disabled }; })()`);
+  const tUpd = Date.now();
+  let popupGone = false;
+  for (let i = 0; i < 50 && !popupGone; i++) {
+    await sleep(200);
+    popupGone = !(await chrome.send('Target.getTargets')).targetInfos.some((t) => t.targetId === popup.targetId);
+  }
+  // VPN вернулся: запрос со страницы снова прошёл через прежний сервер уже после перезапуска (ядро
+  // остановлено до него). Потом — сколько запросов к target.test пришло на DIRECT с нажатия.
+  const tGone = Date.now();
+  let vpnBack = null;
+  for (let i = 0; i < 150 && popupGone && !vpnBack; i++) {
+    vpnBack = await tab.eval(`window.wsHits.find((h) => h.at > ${tGone} && h.t === ${JSON.stringify(`Waysplit-OK ${letter}`)})?.at || null`);
+    if (!vpnBack) await sleep(200);
+  }
+  await sleep(1500); // запросы идут и после возврата VPN: напрямую не должно уйти ни одного
+  const updLoop = await tab.eval(`(() => { clearInterval(window.wsLoop); return { sent: window.wsHits.length, failed: window.wsHits.filter((h) => h.t === 'ошибка').length }; })()`);
+  const updDirect = directCount('target.test', tPress);
+  const updDirectAfter = vpnBack ? directCount('target.test', vpnBack) : -1;
+  check(vpnBack && updDirect <= 3 && updDirectAfter === 0,
+    `«Обновить» при «Не открывать сайт»: VPN вернулся через ${vpnBack ? ((vpnBack - tPress) / 1000).toFixed(1) : '—'} с; со страницы target.test ${updLoop.sent} запросов, не прошло ${updLoop.failed}, напрямую — ${updDirect} за перезапуск (не больше 3) и ${updDirectAfter} после возврата VPN (ни одного)`);
+  // Расширение вернулось само: target.test снова через прежний сервер, other.test — по правилу через Xray.
+  [text, ms] = await readUntil(tab, target, `Waysplit-OK ${letter}`, 30000);
+  const [textX] = await readUntil(tab, otherUrl, 'Waysplit-OK X', 15000);
+  const swAfter = (await chrome.send('Target.getTargets')).targetInfos.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${id}/`))?.targetId;
+  const afterPage = await chrome.page(`chrome-extension://${id}/popup/popup.html`);
+  const afterUpd = await afterPage.eval(`(async () => { ${wait}
+    await wait(() => performance.getEntriesByName('waysplit-ready').length, 10000);
+    await sleep(500);
+    const local = await chrome.storage.local.get(null), session = await chrome.storage.session.get(null);
+    return { enabled: local.enabled, server: local.currentServerId, rules: local.rules.map((r) => r.domain + ':' + r.action + ':' + (r.serverId || '') + ':' + r.enabled).join(','),
+      marker: local.updateRestartAt, update: session.update || '', pid: session.status?.pid, state: session.status?.state, line: !$('update').hidden, status: $('status').textContent }; })()`);
+  const rulesBefore = beforeUpd.rules.map((r) => r.domain + ':' + r.action + ':' + (r.serverId || '') + ':' + r.enabled).join(',');
+  check(pressed.text === 'Перезапускаюсь…' && pressed.disabled && popupGone && swAfter && swAfter !== swBefore && afterUpd.pid && afterUpd.pid !== pidBefore,
+    `«Обновить»: строка «${pressed.text}», кнопка недоступна; окно закрылось само, расширение перезапустилось (новый фон, ядро запущено заново: PID ${pidBefore} → ${afterUpd.pid})`);
+  check(text === `Waysplit-OK ${letter}` && textX === 'Waysplit-OK X' && afterUpd.enabled === true && afterUpd.server === beforeUpd.currentServerId && afterUpd.rules === rulesBefore
+    && afterUpd.state === 'on' && afterUpd.status === 'VPN включён' && !afterUpd.line && afterUpd.update === '' && afterUpd.marker === 0,
+  `после перезапуска всё вернулось само за ${((Date.now() - tUpd) / 1000).toFixed(1)} с: VPN включён, сервер прежний («${text}»), правила те же (other.test — «${textX}»); строки об обновлении больше нет`);
+  // Настройки, которые Chrome снимал на время перезапуска, вернулись: их держит новый фон.
+  const ctlAfter = await swEval(`Promise.all([chrome.proxy.settings.get({}), chrome.privacy.network.webRTCIPHandlingPolicy.get({})])
+    .then(([p, w]) => ({ level: p.levelOfControl, mode: p.value?.mode, rtc: w.value }))`, afterPage);
+  check(ctlAfter.level === 'controlled_by_this_extension' && ctlAfter.mode === 'pac_script' && ctlAfter.rtc === 'disable_non_proxied_udp',
+    `после перезапуска в новом фоне: прокси — ${ctlAfter.mode} (${ctlAfter.level}), WebRTC — ${ctlAfter.rtc}`);
+  const autoAfter = await afterPage.eval(`chrome.storage.local.get(['autoServer', 'currentServerId'])`);
+  check(autoAfter.autoServer === true && autoAfter.currentServerId === beforeUpd.currentServerId, 'перезапуск ради обновления с включённым Авто: Авто включён, сервер прежний');
+  await afterPage.eval(js.message({ type: 'setAuto', on: false }));
+  for (const s of (await afterPage.eval(js.local)).servers) await afterPage.eval(js.message({ type: 'setFavorite', id: s.id, on: favBefore.includes(s.key) }));
+  await chrome.send('Target.closeTarget', { targetId: afterPage.targetId }).catch(() => {});
 
   // --- этап 9: без компаньона — так расширение видит новый пользователь и проверяющий магазина ---
   // Копия расширения без поля key (свой ID) и с именем компаньона, которого нет: Chrome отвечает
@@ -2046,6 +2555,49 @@ try {
     `вкладку закрыли до записи автосбора: media-cdn.test привязан, подсказки для закрытой вкладки нет (в памяти сеанса: ${JSON.stringify(hintsLeft)})`);
   check(!!idFirst && !!idSecond && [idFirst, idSecond].every((id) => hintsLeft[id]?.includes('media-cdn.test')),
     'две вкладки одного сайта: подсказка «обновите вкладку» — у обеих');
+
+  // Сигнал Авто от запросов сайтов (версия 1.4.0, поправка автора 1). chrome.proxy.onProxyError, когда
+  // сервер за живым ядром пропал, не приходит (раздел «Авто» выше). Здесь есть разрешение видеть запросы
+  // вкладок: ошибка запроса сайта (webRequest.onErrorOccurred) заставляет Авто проверить сервер сразу.
+  const swEval2 = async (expression) => {
+    const w = (await chrome2.send('Target.getTargets')).targetInfos.find((t) => t.type === 'service_worker' && t.url.startsWith(`chrome-extension://${id2}/`));
+    if (!w) throw new Error('фон копии расширения не найден');
+    const { sessionId } = await chrome2.send('Target.attachToTarget', { targetId: w.targetId, flatten: true });
+    try {
+      const r = await chrome2.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+      if (r.exceptionDetails) throw new Error(`в фоне: ${r.exceptionDetails.exception?.description || r.exceptionDetails.text}`);
+      return r.result.value;
+    } finally {
+      await chrome2.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+    }
+  };
+  const relayS = await startRelay(pa);
+  const addSig = await win.eval(js.add(`vless://${uuid}@127.0.0.1:${relayS.port}?type=tcp&security=none#${encodeURIComponent('Сигнал')}`));
+  let l2 = await win.eval(js.local);
+  const sig = l2.servers.find((s) => s.name === 'Сигнал');
+  for (const s of l2.servers) await win.eval(js.message({ type: 'setFavorite', id: s.id, on: s.id === sig?.id }));
+  await swEval2(`waysplitAuto.tune({ url: 'http://target.test:${sitePort}/', timeoutMs: 3000, checkMs: 600000, compareMs: 600000, roundMs: 3600000, signalGapMs: 1000, ignoreAfterCoreMs: 500 })`);
+  await win.eval(js.message({ type: 'toggle', enabled: true }));
+  await win.eval(js.message({ type: 'setAuto', on: true }));
+  let sigState = {};
+  for (let i = 0; i < 40; i++) {
+    l2 = await win.eval(js.local);
+    sigState = await swEval2('waysplitAuto.state()');
+    if (l2.currentServerId === sig?.id && sigState.view?.phase === 'watch') break;
+    await sleep(250);
+  }
+  await relayS.set('close');
+  const tSig = Date.now();
+  const sigErr = await tab2.goto(`http://target.test:${sitePort}/?signal=${tSig}`);
+  for (let i = 0; i < 40; i++) {
+    sigState = await swEval2('waysplitAuto.state()');
+    if (sigState.mem.lastSignal >= tSig) break;
+    await sleep(250);
+  }
+  check(/^Добавлено 1/.test(addSig) && l2.currentServerId === sig?.id && sigState.mem.lastSignal >= tSig,
+    `ошибка запроса сайта (${sigErr || 'открылся'}) — Авто проверил сервер сразу, через ${((sigState.mem.lastSignal - tSig) / 1000).toFixed(1)} с, а не через минуту`);
+  await win.eval(js.message({ type: 'setAuto', on: false }));
+  await relayS.set('pass');
 
   await chrome2.close();
   check(await waitPort(27101, false, 10000), 'второй Chrome закрыт: ядро завершилось');

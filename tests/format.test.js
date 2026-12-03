@@ -1,7 +1,7 @@
 // Тесты extension/lib/format.js: подписи серверов и пинга.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PING_FRESH_MS, freshPing, hostPort, matches, serverMeta } from '../extension/lib/format.js';
+import { PING_FRESH_MS, freshPing, hostPort, maskUrl, matches, serverMeta } from '../extension/lib/format.js';
 
 test('адрес и подпись сервера', () => {
   assert.equal(hostPort({ address: 'nl.example.com', port: 443 }), 'nl.example.com:443');
@@ -28,4 +28,38 @@ test('поиск по имени и адресу без учёта регист�
   assert.ok(matches(s, 'nl1'));
   assert.ok(matches(s, '  '));
   assert.ok(!matches(s, 'берлин'));
+});
+
+// Аудит № 8: адрес подписки на экране и в отчёте — только протокол и сервер. Логин и пароль
+// перед «@», путь, запрос, якорь и всё, что прилипло к имени сервера, не показываются.
+test('адрес подписки без секретов: maskUrl', () => {
+  const cases = {
+    'https://sub.example.com/api/sub/SECRETTOKEN': 'https://sub.example.com/…',
+    'https://sub.example.com?token=SECRETTOKEN': 'https://sub.example.com/…',
+    'https://sub.example.com#SECRETTOKEN': 'https://sub.example.com/…',
+    'https://user:SECRETPASS@sub.example.com/x': 'https://sub.example.com/…',
+    'https://SECRETTOKEN@sub.example.com/x': 'https://sub.example.com/…',
+    'https://sub.example.com:8443/SECRETTOKEN': 'https://sub.example.com:8443/…',
+    'HTTPS://SUB.example.com/SECRETTOKEN': 'https://sub.example.com/…',
+    'https://sub.example.com\\SECRETTOKEN': 'https://sub.example.com/…',
+    'https://sub.example.com;SECRETTOKEN': 'https://sub.example.com/…',
+    'https://sub.example.com': 'https://sub.example.com/…',
+    ' https://sub.example.com/SECRETTOKEN': 'https://sub.example.com/…',
+    'http://[2001:db8::1]:8080/SECRETTOKEN': 'http://[2001:db8::1]:8080/…',
+    'https://пример.рф/SECRETTOKEN': 'https://пример.рф/…',
+    'https://xn--e1afmkfd.xn--p1ai/SECRETTOKEN': 'https://пример.рф/…',
+    'https://my_sub.example.com/SECRETTOKEN': 'https://my_sub.example.com/…',
+    'ftp://x/SECRET': '***',
+    'не адрес SECRET': '***',
+    '': '***',
+  };
+  for (const [input, want] of Object.entries(cases)) {
+    assert.equal(maskUrl(input), want, input);
+    assert.ok(!/secret/i.test(maskUrl(input)), input);
+  }
+  assert.equal(maskUrl(null), '***');
+  assert.equal(maskUrl(undefined), '***');
+  // Ключ буквами после «;»: в URL метка «com;ключ» становится punycode целиком — режем после декодирования.
+  assert.equal(maskUrl('https://sub.example.com;ключ/SECRETTOKEN'), 'https://sub.example.com/…');
+  assert.equal(maskUrl('https://пример.рф;ключ'), 'https://пример.рф/…');
 });

@@ -331,6 +331,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .lcd .opt { flex: 1; min-width: 0; display: grid; gap: 2px; }
 .lcd .opt-name { font: 600 14px/20px var(--font-lcd); }
 .lcd .opt-note { font: 500 13px/16px var(--font-lcd); }
+/* Вложенный флажок уточняет флажок над ним: квадрат под названием верхнего (20 + 10), до верхнего
+   варианта 8 вместо 10. Пока верхний выключен — недоступен: квадрат, галочка и текст цветом
+   --ink-muted, строка не нажимается; галочка сохраняется (STYLE.md, «Настройки»). */
+.lcd .check.nested { margin: -2px 0 0 30px; }
+.lcd .check:has(> input:disabled) { cursor: default; color: var(--ink-muted); }
+.lcd .check:has(> input:disabled):hover input { background-color: transparent; }
+.lcd .check > input[type="checkbox"]:disabled { border-color: var(--ink-muted); cursor: default; }
+.lcd .check > input[type="checkbox"]:disabled:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23384131' stroke-width='4' stroke-linecap='butt' stroke-linejoin='miter'%3E%3Cpath d='M1.5 8.5l4.5 4.5 8.5-9.5'/%3E%3C/svg%3E");
+}
+:root[data-light="on"] .lcd .check > input[type="checkbox"]:disabled:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%234B543F' stroke-width='4' stroke-linecap='butt' stroke-linejoin='miter'%3E%3Cpath d='M1.5 8.5l4.5 4.5 8.5-9.5'/%3E%3C/svg%3E");
+}
 
 /* Пояснения и подсказки: 13 / 16. */
 .lcd .hint, .lcd .note { font: 500 13px/16px var(--font-lcd); }

@@ -161,7 +161,7 @@ export async function prepareExtension(work, extra = null, lang = 'ru', from = j
   const hostVersion = readFileSync(join(root, 'host', 'main.go'), 'utf8').match(/const version = "([^"]+)"/)[1];
   const appDir = 'C:\\Users\\user\\AppData\\Local\\Programs\\Waysplit';
   const fix = {
-    hello: { hostVersion, singboxVersion: '1.14.4', singboxPath: `${appDir}\\sing-box.exe`, xrayVersion: '26.10.31',
+    hello: { hostVersion, singboxVersion: '1.14.7', singboxPath: `${appDir}\\sing-box.exe`, xrayVersion: '26.11.9',
       xrayPath: `${appDir}\\xray.exe`, dataDir: 'C:\\Users\\user\\AppData\\Local\\Waysplit' },
     parse,
     sub: { ...subParse, title: text.subTitle, updateIntervalHours: 12, format: '',
@@ -237,12 +237,14 @@ export function startChrome(profile, { scrollbars = false, screen = '1920x1080' 
     proc.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + '\0');
     return new Promise((res, rej) => waiting.set(id, { resolve: res, reject: rej, method }));
   };
-  // page(ширина, высота) — вкладка; ошибки скриптов страницы копятся в window.__errs (errors()).
-  const page = async (width, height) => {
+  // page(ширина, высота[, [ширина экрана, высота экрана]]) — вкладка; ошибки скриптов страницы копятся в
+  // window.__errs (errors()). Экран меньше 750 по высоте — окно расширения 580 (popup.css).
+  const page = async (width, height, screen = null) => {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     await send('Page.enable', {}, sessionId);
-    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, sessionId);
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false,
+      ...(screen ? { screenWidth: screen[0], screenHeight: screen[1] } : {}) }, sessionId);
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] }, sessionId);
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__errs = []; addEventListener('error', (e) => __errs.push(e.message));
       addEventListener('unhandledrejection', (e) => __errs.push(String(e.reason?.stack || e.reason)));` }, sessionId);
