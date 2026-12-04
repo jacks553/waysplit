@@ -30,7 +30,13 @@ func TestSetupReplacesRunningCompanion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
+	// Длинный путь, как у настоящей установки: Chrome запускает компаньон по пути из регистрации,
+	// а он длинный. На GitHub временная папка задана коротким именем (C:\Users\RUNNER~1\...),
+	// и процесс, запущенный по такому пути, Windows показывает с коротким путём.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	app, src := filepath.Join(dir, "app"), filepath.Join(dir, "src")
 	for _, d := range []string{app, src} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
